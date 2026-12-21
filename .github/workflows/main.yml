@@ -32,6 +32,6 @@ jobs:
           FTP_USER: ${{ secrets.FTP_USERNAME }}
           FTP_PASS: ${{ secrets.FTP_PASSWORD }}
           FTP_PORT: 21
-          FTP_REMOTE_DIR: /public_html/catalyst/
+          FTP_REMOTE_DIR: /public_html/waypost/
           FTP_LOCAL_DIR: ./dist
         run: node ftp-upload.cjs
