@@ -11,25 +11,43 @@ declare(strict_types=1);
  * once on first run via POST /api/admin/setup.
  */
 
+@ini_set('display_errors', '0');
+error_reporting(E_ALL);
+
 header('Content-Type: application/json; charset=utf-8');
 header('X-Content-Type-Options: nosniff');
 
 const ALLOWED_FILES = ['walks.json', 'routes.json', 'members.json', 'admin.json', 'sessions.json'];
+const SEED_FILES = ['walks.json', 'routes.json', 'members.json'];
 const DIFFICULTIES = ['Easy', 'Moderate', 'Strenuous'];
 const SESSION_TTL_SECONDS = 43200; // 12 hours
 
-$dataDir = realpath(__DIR__ . '/data') ?: (__DIR__ . '/data');
-if (!is_dir($dataDir)) {
-    mkdir($dataDir, 0750, true);
-}
-$dataDir = realpath($dataDir) ?: $dataDir;
-
 function respond(int $status, mixed $payload): never
 {
-    http_response_code($status);
+    if (!headers_sent()) {
+        http_response_code($status);
+        header('Content-Type: application/json; charset=utf-8');
+        header('X-Content-Type-Options: nosniff');
+    }
     echo json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     exit;
 }
+
+set_exception_handler(static function (Throwable $e): never {
+    error_log('Waypost API error: ' . $e->getMessage());
+    respond(500, ['error' => 'Server storage error. Check PHP directory permissions for php/data/.']);
+});
+
+$dataDir = __DIR__ . '/data';
+if (!is_dir($dataDir) && !@mkdir($dataDir, 0750, true) && !is_dir($dataDir)) {
+    respond(500, ['error' => 'Could not create server storage directory php/data/. Ensure php/ is writable by PHP.']);
+}
+$resolvedDataDir = realpath($dataDir);
+if ($resolvedDataDir === false) {
+    respond(500, ['error' => 'Could not resolve server storage directory php/data/.']);
+}
+$dataDir = $resolvedDataDir;
+$seedDir = realpath(__DIR__ . '/seed') ?: '';
 
 function resolveDataFile(string $baseDir, string $fileName): string
 {
@@ -108,7 +126,8 @@ function cleanStr(mixed $val, int $max): string
     if (!is_string($val)) {
         return '';
     }
-    return substr(trim($val), 0, $max);
+    $trimmed = trim($val);
+    return function_exists('mb_substr') ? mb_substr($trimmed, 0, $max, 'UTF-8') : substr($trimmed, 0, $max);
 }
 
 function validId(string $id): bool
@@ -178,6 +197,23 @@ function issueSession(string $baseDir): string
     return $token;
 }
 
+function readSeedJson(string $seedDir, string $fileName): mixed
+{
+    if ($seedDir === '' || !in_array($fileName, SEED_FILES, true)) {
+        return null;
+    }
+    $candidate = $seedDir . DIRECTORY_SEPARATOR . $fileName;
+    if (dirname($candidate) !== $seedDir || !is_file($candidate)) {
+        return null;
+    }
+    $raw = @file_get_contents($candidate);
+    if ($raw === false || trim($raw) === '') {
+        return null;
+    }
+    $decoded = json_decode($raw, true);
+    return json_last_error() === JSON_ERROR_NONE ? $decoded : null;
+}
+
 function seedDefaultMembers(): array
 {
     return [
@@ -190,9 +226,19 @@ function seedDefaultMembers(): array
     ];
 }
 
-// Seed members.json on first request if absent
-if (!is_file(resolveDataFile($dataDir, 'members.json'))) {
-    writeJsonAtomic($dataDir, 'members.json', seedDefaultMembers());
+// Non-destructive first-run seeding: only creates missing files in php/data/
+foreach (SEED_FILES as $seedFile) {
+    $targetFile = resolveDataFile($dataDir, $seedFile);
+    if (!is_file($targetFile)) {
+        $seeded = readSeedJson($seedDir, $seedFile);
+        if (is_array($seeded)) {
+            writeJsonAtomic($dataDir, $seedFile, $seeded);
+        } elseif ($seedFile === 'members.json') {
+            writeJsonAtomic($dataDir, 'members.json', seedDefaultMembers());
+        } else {
+            writeJsonAtomic($dataDir, $seedFile, []);
+        }
+    }
 }
 
 function sanitizeWalk(array $obj, ?string $forcedId = null): ?array
@@ -265,7 +311,116 @@ function sanitizeWalk(array $obj, ?string $forcedId = null): ?array
         $walk['routeId'] = $routeId;
     }
 
+    $coverImage = cleanStr($obj['coverImage'] ?? '', 200);
+    if ($coverImage !== '' && preg_match('#^/src/assets/images/[a-zA-Z0-9._-]+$#', $coverImage) && !str_contains($coverImage, '..')) {
+        $walk['coverImage'] = $coverImage;
+    }
+
+    if (!empty($obj['isSample'])) {
+        $walk['isSample'] = true;
+    }
+
     return $walk;
+}
+
+function sanitizeRoute(array $body): ?array
+{
+    $name = cleanStr($body['name'] ?? '', 120);
+    if ($name === '' || !is_array($body['points'] ?? null) || count($body['points']) < 2) {
+        return null;
+    }
+
+    $points = [];
+    foreach (array_slice($body['points'], 0, 600) as $rawPt) {
+        if (!is_array($rawPt)) {
+            continue;
+        }
+        $lat = isset($rawPt['lat']) ? (float) $rawPt['lat'] : NAN;
+        $lng = isset($rawPt['lng']) ? (float) $rawPt['lng'] : NAN;
+        $dist = isset($rawPt['distKm']) ? (float) $rawPt['distKm'] : 0.0;
+        if (!is_finite($lat) || !is_finite($lng) || $lat < -90 || $lat > 90 || $lng < -180 || $lng > 180) {
+            continue;
+        }
+        $pt = [
+            'lat' => round($lat, 6),
+            'lng' => round($lng, 6),
+            'distKm' => (is_finite($dist) && $dist >= 0) ? round($dist, 3) : 0.0,
+        ];
+        if (isset($rawPt['ele']) && is_numeric($rawPt['ele'])) {
+            $pt['ele'] = round((float) $rawPt['ele'], 1);
+        }
+        $points[] = $pt;
+    }
+    if (count($points) < 2) {
+        return null;
+    }
+
+    $waypoints = [];
+    if (is_array($body['waypoints'] ?? null)) {
+        foreach (array_slice($body['waypoints'], 0, 60) as $rawWp) {
+            if (!is_array($rawWp)) {
+                continue;
+            }
+            $lat = isset($rawWp['lat']) ? (float) $rawWp['lat'] : NAN;
+            $lng = isset($rawWp['lng']) ? (float) $rawWp['lng'] : NAN;
+            $wpName = cleanStr($rawWp['name'] ?? '', 80);
+            if (!is_finite($lat) || !is_finite($lng) || $lat < -90 || $lat > 90 || $lng < -180 || $lng > 180 || $wpName === '') {
+                continue;
+            }
+            $wp = ['lat' => round($lat, 6), 'lng' => round($lng, 6), 'name' => $wpName];
+            $desc = cleanStr($rawWp['desc'] ?? '', 200);
+            if ($desc !== '') {
+                $wp['desc'] = $desc;
+            }
+            if (isset($rawWp['ele']) && is_numeric($rawWp['ele'])) {
+                $wp['ele'] = (int) round((float) $rawWp['ele']);
+            }
+            $waypoints[] = $wp;
+        }
+    }
+
+    $lats = array_column($points, 'lat');
+    $lngs = array_column($points, 'lng');
+    $id = cleanStr($body['id'] ?? '', 48);
+    if ($id === '' || !validId($id)) {
+        $id = 'route-' . time();
+    }
+    $difficulty = cleanStr($body['difficulty'] ?? 'Moderate', 20);
+    if (!in_array($difficulty, DIFFICULTIES, true)) {
+        $difficulty = 'Moderate';
+    }
+
+    $route = [
+        'id' => $id,
+        'name' => $name,
+        'region' => cleanStr($body['region'] ?? '', 80) ?: 'Shared club route',
+        'description' => cleanStr($body['description'] ?? '', 800),
+        'difficulty' => $difficulty,
+        'uploadedBy' => cleanStr($body['uploadedBy'] ?? '', 80) ?: 'Club Member',
+        'uploadedAt' => cleanStr($body['uploadedAt'] ?? '', 40) ?: gmdate('c'),
+        'sourceFileName' => cleanStr($body['sourceFileName'] ?? '', 120) ?: 'uploaded-route.gpx',
+        'points' => $points,
+        'waypoints' => $waypoints,
+        'distanceKm' => round(max(0.1, min(500.0, (float) ($body['distanceKm'] ?? 1.0))), 2),
+        'elevationGainM' => max(0, min(15000, (int) round((float) ($body['elevationGainM'] ?? 0)))),
+        'elevationLossM' => max(0, min(15000, (int) round((float) ($body['elevationLossM'] ?? 0)))),
+        'minElevationM' => isset($body['minElevationM']) && is_numeric($body['minElevationM']) ? (int) round((float) $body['minElevationM']) : null,
+        'maxElevationM' => isset($body['maxElevationM']) && is_numeric($body['maxElevationM']) ? (int) round((float) $body['maxElevationM']) : null,
+        'estimatedMinutes' => max(15, min(1440, (int) round((float) ($body['estimatedMinutes'] ?? 60)))),
+        'isLoop' => (bool) ($body['isLoop'] ?? false),
+        'bounds' => [
+            'north' => max($lats),
+            'south' => min($lats),
+            'east' => max($lngs),
+            'west' => min($lngs),
+        ],
+    ];
+
+    if (!empty($body['isSample'])) {
+        $route['isSample'] = true;
+    }
+
+    return $route;
 }
 
 // Route resolution works in subdirectories (e.g. /waypost/api/walks),
@@ -370,100 +525,13 @@ if ($method === 'GET' && $route === '/api/routes') {
 }
 
 if ($method === 'POST' && $route === '/api/routes') {
-    $body = readBody();
-    $name = cleanStr($body['name'] ?? '', 120);
-    if ($name === '' || !is_array($body['points'] ?? null) || count($body['points']) < 2) {
-        respond(400, ['error' => 'Invalid GPX route payload.']);
+    $sanitized = sanitizeRoute(readBody());
+    if ($sanitized === null) {
+        respond(400, ['error' => 'Invalid GPX route payload. Need a name and at least two valid track points.']);
     }
-
-    $points = [];
-    foreach (array_slice($body['points'], 0, 600) as $rawPt) {
-        if (!is_array($rawPt)) {
-            continue;
-        }
-        $lat = isset($rawPt['lat']) ? (float) $rawPt['lat'] : NAN;
-        $lng = isset($rawPt['lng']) ? (float) $rawPt['lng'] : NAN;
-        $dist = isset($rawPt['distKm']) ? (float) $rawPt['distKm'] : 0.0;
-        if (!is_finite($lat) || !is_finite($lng) || $lat < -90 || $lat > 90 || $lng < -180 || $lng > 180) {
-            continue;
-        }
-        $pt = [
-            'lat' => round($lat, 6),
-            'lng' => round($lng, 6),
-            'distKm' => (is_finite($dist) && $dist >= 0) ? round($dist, 3) : 0.0,
-        ];
-        if (isset($rawPt['ele']) && is_numeric($rawPt['ele'])) {
-            $pt['ele'] = round((float) $rawPt['ele'], 1);
-        }
-        $points[] = $pt;
-    }
-    if (count($points) < 2) {
-        respond(400, ['error' => 'GPX route needs at least two valid track points.']);
-    }
-
-    $waypoints = [];
-    if (is_array($body['waypoints'] ?? null)) {
-        foreach (array_slice($body['waypoints'], 0, 60) as $rawWp) {
-            if (!is_array($rawWp)) {
-                continue;
-            }
-            $lat = isset($rawWp['lat']) ? (float) $rawWp['lat'] : NAN;
-            $lng = isset($rawWp['lng']) ? (float) $rawWp['lng'] : NAN;
-            $wpName = cleanStr($rawWp['name'] ?? '', 80);
-            if (!is_finite($lat) || !is_finite($lng) || $wpName === '') {
-                continue;
-            }
-            $wp = ['lat' => round($lat, 6), 'lng' => round($lng, 6), 'name' => $wpName];
-            $desc = cleanStr($rawWp['desc'] ?? '', 200);
-            if ($desc !== '') {
-                $wp['desc'] = $desc;
-            }
-            if (isset($rawWp['ele']) && is_numeric($rawWp['ele'])) {
-                $wp['ele'] = (int) round((float) $rawWp['ele']);
-            }
-            $waypoints[] = $wp;
-        }
-    }
-
-    $lats = array_column($points, 'lat');
-    $lngs = array_column($points, 'lng');
-    $id = cleanStr($body['id'] ?? '', 48);
-    if ($id === '' || !validId($id)) {
-        $id = 'route-' . time();
-    }
-    $difficulty = cleanStr($body['difficulty'] ?? 'Moderate', 20);
-    if (!in_array($difficulty, DIFFICULTIES, true)) {
-        $difficulty = 'Moderate';
-    }
-
-    $sanitized = [
-        'id' => $id,
-        'name' => $name,
-        'region' => cleanStr($body['region'] ?? '', 80) ?: 'Shared club route',
-        'description' => cleanStr($body['description'] ?? '', 800),
-        'difficulty' => $difficulty,
-        'uploadedBy' => cleanStr($body['uploadedBy'] ?? '', 80) ?: 'Club Member',
-        'uploadedAt' => cleanStr($body['uploadedAt'] ?? '', 40) ?: gmdate('c'),
-        'sourceFileName' => cleanStr($body['sourceFileName'] ?? '', 120) ?: 'uploaded-route.gpx',
-        'points' => $points,
-        'waypoints' => $waypoints,
-        'distanceKm' => round(max(0.1, min(500.0, (float) ($body['distanceKm'] ?? 1.0))), 2),
-        'elevationGainM' => max(0, min(15000, (int) round((float) ($body['elevationGainM'] ?? 0)))),
-        'elevationLossM' => max(0, min(15000, (int) round((float) ($body['elevationLossM'] ?? 0)))),
-        'minElevationM' => isset($body['minElevationM']) && is_numeric($body['minElevationM']) ? (int) round((float) $body['minElevationM']) : null,
-        'maxElevationM' => isset($body['maxElevationM']) && is_numeric($body['maxElevationM']) ? (int) round((float) $body['maxElevationM']) : null,
-        'estimatedMinutes' => max(15, min(1440, (int) round((float) ($body['estimatedMinutes'] ?? 60)))),
-        'isLoop' => (bool) ($body['isLoop'] ?? false),
-        'bounds' => [
-            'north' => max($lats),
-            'south' => min($lats),
-            'east' => max($lngs),
-            'west' => min($lngs),
-        ],
-    ];
 
     $routes = readJson($dataDir, 'routes.json', []);
-    $next = array_values(array_filter($routes, static fn(array $r): bool => ($r['id'] ?? '') !== $id));
+    $next = array_values(array_filter($routes, static fn(array $r): bool => ($r['id'] ?? '') !== $sanitized['id']));
     array_unshift($next, $sanitized);
     writeJsonAtomic($dataDir, 'routes.json', $next);
     respond(201, $sanitized);
@@ -632,10 +700,41 @@ if ($method === 'POST' && $route === '/api/import') {
             }
         }
     }
-    $routes = array_values(array_filter($body['routes'], static fn(mixed $r): bool => is_array($r) && isset($r['name'], $r['points'])));
+    $routes = [];
+    foreach ($body['routes'] as $rawRoute) {
+        if (is_array($rawRoute)) {
+            $cleanRoute = sanitizeRoute($rawRoute);
+            if ($cleanRoute !== null) {
+                $routes[] = $cleanRoute;
+            }
+        }
+    }
     writeJsonAtomic($dataDir, 'walks.json', $walks);
     writeJsonAtomic($dataDir, 'routes.json', $routes);
     respond(200, ['walks' => $walks, 'routes' => $routes]);
+}
+
+if ($method === 'POST' && $route === '/api/admin/reset-samples') {
+    requireAdmin($dataDir);
+    $seedWalks = readSeedJson($seedDir, 'walks.json');
+    $seedRoutes = readSeedJson($seedDir, 'routes.json');
+    $seedMembers = readSeedJson($seedDir, 'members.json');
+    $walks = is_array($seedWalks) ? $seedWalks : [];
+    $routes = is_array($seedRoutes) ? $seedRoutes : [];
+    $members = is_array($seedMembers) ? $seedMembers : seedDefaultMembers();
+    writeJsonAtomic($dataDir, 'walks.json', $walks);
+    writeJsonAtomic($dataDir, 'routes.json', $routes);
+    writeJsonAtomic($dataDir, 'members.json', $members);
+    $publicMembers = array_map(
+        static fn(array $m): array => ['id' => $m['id'], 'name' => $m['name']],
+        $members
+    );
+    respond(200, [
+        'walks' => $walks,
+        'routes' => $routes,
+        'members' => $publicMembers,
+        'memberCount' => count($publicMembers),
+    ]);
 }
 
 respond(404, ['error' => 'Endpoint not found.', 'route' => $route]);

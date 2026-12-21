@@ -25,7 +25,14 @@ jobs:
       - name: Verify build
         run: |
           ls -la dist
+          ls -la dist/php
           test -f dist/index.html
+          test -f dist/.htaccess
+          test -f dist/php/api.php
+          test -f dist/php/.htaccess
+          test ! -d dist/php/data
+          test ! -f dist/php/seed/admin.json
+          test ! -f dist/php/seed/sessions.json
       - name: FTP Deploy
         env:
           FTP_HOST: ${{ secrets.FTP_SERVER }}

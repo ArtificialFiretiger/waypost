@@ -58,14 +58,18 @@ export function AdminView({
 
   const refreshStatus = useCallback(async () => {
     setLoadingStatus(true);
+    setAuthError(null);
     try {
       const next = await api.adminStatus(adminToken);
       setStatus(next);
       if (adminToken && !next.authenticated) {
         onAdminTokenChange(null);
       }
-    } catch {
+    } catch (err) {
       setStatus({ configured: true, envOverride: false, authenticated: false });
+      setAuthError(
+        err instanceof Error ? err.message : 'Unable to reach the admin API on the server.'
+      );
     } finally {
       setLoadingStatus(false);
     }

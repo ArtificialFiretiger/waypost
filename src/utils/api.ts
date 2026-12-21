@@ -52,12 +52,16 @@ async function requestJson<T>(
   const url = resolveApiUrl(path);
   const res = await fetch(url, { ...options, headers });
   const text = await res.text();
+  const contentType = res.headers.get('content-type') ?? '';
   let data: unknown = null;
+  let parsedOk = false;
   if (text) {
     try {
       data = JSON.parse(text);
+      parsedOk = true;
     } catch {
       data = null;
+      parsedOk = false;
     }
   }
 
@@ -68,6 +72,17 @@ async function requestJson<T>(
         : `Request failed (${res.status}) at ${url}`;
     throw new Error(errMsg);
   }
+
+  if (!parsedOk || data === null) {
+    const looksHtml =
+      contentType.includes('text/html') || /^\s*<!doctype html|^\s*<html/i.test(text);
+    throw new Error(
+      looksHtml
+        ? `Server returned an HTML page instead of JSON at ${url}. Ensure php/api.php is deployed and reachable.`
+        : `Server returned an empty or invalid JSON response at ${url}.`
+    );
+  }
+
   return data as T;
 }
 

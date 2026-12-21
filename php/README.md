@@ -6,9 +6,9 @@ This directory contains a complete drop-in **PHP 8+** backend (`api.php`) implem
 The live preview container runs Node.js (`server.ts`) without PHP installed, so `server.ts` serves the live JSON-backed API here. When deploying to a PHP web host (Apache, Nginx + PHP-FPM, or cPanel), deploy `/php/api.php` alongside the built `dist/` frontend and copy the `data/` directory into `php/data/` (ensure it is writable by PHP and blocked from direct web downloads).
 
 ## Deploying to a subdirectory (e.g. `artificialfiretiger.com/waypost/`)
-1. Run `npm run build` and upload the contents of `dist/` (including `.htaccess`) to `/waypost/`.
-2. Upload the `php/` folder to `/waypost/php/` and copy `data/` to `/waypost/php/data/` (writable by PHP).
-3. Ensure Apache `mod_rewrite` is enabled so `/waypost/api/*` routes automatically to `/waypost/php/api.php`.
+1. Run `npm run build` — this automatically bundles `dist/.htaccess`, `dist/php/api.php`, `dist/php/.htaccess`, and initial first-run seed data in `dist/php/seed/` (excluding `admin.json` and `sessions.json`).
+2. Upload the entire contents of `dist/` (including dotfiles like `.htaccess` and the `php/` subfolder) to `/waypost/`. Existing live files inside `/waypost/php/data/` are never overwritten on redeploy.
+3. Ensure Apache `mod_rewrite` is enabled and `/waypost/php/` is writable by PHP so `/waypost/api/*` routes automatically to `/waypost/php/api.php` and creates `php/data/*.json` on first run.
    - If your host does not enable `mod_rewrite`, set `VITE_API_BASE=/waypost/php/api.php?route=` before running `npm run build`.
 
 ## Environment Configuration

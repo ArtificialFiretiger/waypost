@@ -4,15 +4,16 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({command}) => {
   return {
-      base: '/waypost/',
-      plugins: [
+    base: command === 'build' ? '/waypost/' : '/',
+    plugins: [
       react(),
       tailwindcss(),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // in production builds. Also bundles php/ backend files and non-sensitive
+      // first-run seed JSON (never admin.json/sessions.json) into dist/php/.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -25,6 +26,33 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+
+          const phpSrc = path.resolve(__dirname, 'php');
+          const phpDist = path.resolve(distDir, 'php');
+          if (fs.existsSync(distDir) && fs.existsSync(phpSrc)) {
+            fs.mkdirSync(phpDist, {recursive: true});
+            for (const fileName of ['api.php', '.htaccess']) {
+              const from = path.join(phpSrc, fileName);
+              if (fs.existsSync(from)) {
+                fs.copyFileSync(from, path.join(phpDist, fileName));
+              }
+            }
+          }
+
+          // Place initial seed files in php/seed/ so php/api.php creates
+          // php/data/*.json only on first run and FTP deploys never overwrite
+          // live production data or credentials.
+          const dataSrc = path.resolve(__dirname, 'data');
+          const seedDist = path.resolve(phpDist, 'seed');
+          if (fs.existsSync(distDir) && fs.existsSync(dataSrc)) {
+            fs.mkdirSync(seedDist, {recursive: true});
+            for (const fileName of ['members.json', 'walks.json', 'routes.json']) {
+              const from = path.join(dataSrc, fileName);
+              if (fs.existsSync(from)) {
+                fs.copyFileSync(from, path.join(seedDist, fileName));
+              }
+            }
           }
         },
       },
