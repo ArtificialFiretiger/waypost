@@ -13,6 +13,29 @@ export interface AdminStatusResponse {
   authenticated: boolean;
 }
 
+function getAppBasePath(): string {
+  if (typeof window === 'undefined') return '';
+  const path = window.location.pathname;
+  if (path === '/' || path === '') return '';
+  // If path ends in a file (e.g. /waypost/index.html), strip the filename
+  if (/\/[^/]+\.[a-zA-Z0-9]+$/.test(path)) {
+    const dir = path.replace(/\/[^/]+$/, '');
+    return dir === '/' ? '' : dir;
+  }
+  return path.replace(/\/+$/, '');
+}
+
+function resolveApiUrl(apiPath: string): string {
+  const configured = (import.meta.env.VITE_API_BASE as string | undefined)?.trim();
+  if (configured) {
+    if (configured.includes('=')) {
+      return `${configured}${encodeURIComponent(apiPath)}`;
+    }
+    return `${configured.replace(/\/+$/, '')}${apiPath}`;
+  }
+  return `${getAppBasePath()}${apiPath}`;
+}
+
 async function requestJson<T>(
   path: string,
   options: RequestInit = {},
@@ -26,7 +49,8 @@ async function requestJson<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(path, { ...options, headers });
+  const url = resolveApiUrl(path);
+  const res = await fetch(url, { ...options, headers });
   const text = await res.text();
   let data: unknown = null;
   if (text) {
@@ -41,7 +65,7 @@ async function requestJson<T>(
     const errMsg =
       data && typeof data === 'object' && 'error' in data && typeof (data as { error: unknown }).error === 'string'
         ? (data as { error: string }).error
-        : `Request failed (${res.status})`;
+        : `Request failed (${res.status}) at ${url}`;
     throw new Error(errMsg);
   }
   return data as T;

@@ -7,10 +7,22 @@ interface FallbackImageProps {
   className?: string;
 }
 
+export function resolveAssetUrl(src?: string): string | undefined {
+  if (!src || !src.startsWith('/src/assets/')) return src;
+  if (typeof window === 'undefined') return src;
+  const path = window.location.pathname;
+  if (path === '/' || path === '') return src;
+  const base = /\/[^/]+\.[a-zA-Z0-9]+$/.test(path)
+    ? path.replace(/\/[^/]+$/, '')
+    : path.replace(/\/+$/, '');
+  return base === '/' ? src : `${base}${src}`;
+}
+
 export function FallbackImage({ src, alt, className = '' }: FallbackImageProps) {
   const [failed, setFailed] = useState(false);
+  const resolvedSrc = resolveAssetUrl(src);
 
-  if (!src || failed) {
+  if (!resolvedSrc || failed) {
     return (
       <div
         role="img"
@@ -27,7 +39,7 @@ export function FallbackImage({ src, alt, className = '' }: FallbackImageProps) 
 
   return (
     <img
-      src={src}
+      src={resolvedSrc}
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}

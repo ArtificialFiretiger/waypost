@@ -11,6 +11,7 @@ import {
   type ParsedGpxResult,
 } from '../utils/gpx';
 import { ElevationChart } from './ElevationChart';
+import { resolveAssetUrl } from './FallbackImage';
 import { RouteMap } from './RouteMap';
 
 interface GpxUploadPanelProps {
@@ -349,7 +350,7 @@ export function GpxUploadPanel({
                   title={opt.label}
                 >
                   <img
-                    src={opt.src}
+                    src={resolveAssetUrl(opt.src)}
                     alt={opt.label}
                     referrerPolicy="no-referrer"
                     className="h-12 w-full object-cover"

@@ -118,7 +118,16 @@ function validId(string $id): bool
 
 function getBearerToken(): string
 {
-    $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
+    $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
+    if ($auth === '' && function_exists('getallheaders')) {
+        $headers = getallheaders();
+        foreach ($headers as $key => $value) {
+            if (strcasecmp((string) $key, 'Authorization') === 0) {
+                $auth = (string) $value;
+                break;
+            }
+        }
+    }
     if (str_starts_with($auth, 'Bearer ')) {
         return trim(substr($auth, 7));
     }
@@ -259,10 +268,16 @@ function sanitizeWalk(array $obj, ?string $forcedId = null): ?array
     return $walk;
 }
 
-// Route resolution supports PATH_INFO (/api.php/api/walks) or ?route=/api/walks
+// Route resolution works in subdirectories (e.g. /waypost/api/walks),
+// PATH_INFO (/php/api.php/api/walks), or query param (?route=/api/walks).
 $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
-$route = $_GET['route'] ?? ($_SERVER['PATH_INFO'] ?? parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH));
-$route = '/' . ltrim((string) $route, '/');
+$rawRoute = $_GET['route'] ?? ($_SERVER['PATH_INFO'] ?? parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH));
+$route = (string) $rawRoute;
+$apiPos = strpos($route, '/api/');
+if ($apiPos !== false) {
+    $route = substr($route, $apiPos);
+}
+$route = '/' . ltrim($route, '/');
 
 if ($method === 'GET' && $route === '/api/bootstrap') {
     $walks = readJson($dataDir, 'walks.json', []);
@@ -602,4 +617,25 @@ if ($method === 'DELETE' && preg_match('#^/api/admin/members/([a-zA-Z0-9_-]{1,48
     respond(200, ['ok' => true]);
 }
 
-respond(404, ['error' => 'Endpoint not found.']);
+if ($method === 'POST' && $route === '/api/import') {
+    requireAdmin($dataDir);
+    $body = readBody();
+    if (!is_array($body['walks'] ?? null) || !is_array($body['routes'] ?? null)) {
+        respond(400, ['error' => 'Backup JSON must include walks and routes arrays.']);
+    }
+    $walks = [];
+    foreach ($body['walks'] as $rawWalk) {
+        if (is_array($rawWalk)) {
+            $clean = sanitizeWalk($rawWalk);
+            if ($clean !== null) {
+                $walks[] = $clean;
+            }
+        }
+    }
+    $routes = array_values(array_filter($body['routes'], static fn(mixed $r): bool => is_array($r) && isset($r['name'], $r['points'])));
+    writeJsonAtomic($dataDir, 'walks.json', $walks);
+    writeJsonAtomic($dataDir, 'routes.json', $routes);
+    respond(200, ['walks' => $walks, 'routes' => $routes]);
+}
+
+respond(404, ['error' => 'Endpoint not found.', 'route' => $route]);

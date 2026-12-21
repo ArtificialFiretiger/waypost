@@ -4,6 +4,7 @@ import { COVER_IMAGE_OPTIONS, COVER_IMAGES } from '../data/seed';
 import type { Difficulty, GpxRoute, LatLngPoint, Walk } from '../types';
 import { formatCoordinates, formatDistance, parseGpxString } from '../utils/gpx';
 import { PlaceAutocompleteInput } from './PlaceAutocompleteInput';
+import { resolveAssetUrl } from './FallbackImage';
 import { RouteMap } from './RouteMap';
 
 interface OrganiseWalkModalProps {
@@ -469,7 +470,7 @@ export function OrganiseWalkModal({
                       title={opt.label}
                     >
                       <img
-                        src={opt.src}
+                        src={resolveAssetUrl(opt.src)}
                         alt={opt.label}
                         referrerPolicy="no-referrer"
                         className="h-14 w-full object-cover"

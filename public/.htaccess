@@ -1,0 +1,19 @@
+# Protect JSON data files and route /waypost/api/* to php/api.php
+<FilesMatch "\.(json|lock|tmp)$">
+  Require all denied
+</FilesMatch>
+
+RewriteEngine On
+RewriteCond %{HTTP:Authorization} .
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+# Route API requests inside this directory (e.g. /waypost/api/walks)
+RewriteRule ^api/(.*)$ php/api.php?route=/api/$1 [QSA,L]
+
+# Block direct HTTP access to server data folders
+RewriteRule ^(data|php/data)/ - [F,L]
+
+# Serve SPA index.html for unknown non-file routes
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.html [L]
