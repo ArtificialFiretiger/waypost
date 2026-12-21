@@ -1,0 +1,9 @@
+# Prevent direct HTTP access to server-side JSON data files
+<FilesMatch "\.(json|lock|tmp)$">
+  Require all denied
+</FilesMatch>
+
+RewriteEngine On
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^api/(.*)$ api.php?route=/api/$1 [QSA,L]

@@ -1,0 +1,32 @@
+[
+  {
+    "id": "3833",
+    "name": "Mike Griffin",
+    "email": "mike_griffin@email.com",
+    "createdAt": "2026-12-01T09:00:00.000Z"
+  },
+  {
+    "id": "4012",
+    "name": "Clara Hughes",
+    "email": "clara.hughes@example.com",
+    "createdAt": "2026-12-02T10:30:00.000Z"
+  },
+  {
+    "id": "4019",
+    "name": "Martin Hale",
+    "email": "martin.hale@example.com",
+    "createdAt": "2026-12-03T14:15:00.000Z"
+  },
+  {
+    "id": "4025",
+    "name": "Priya Patel",
+    "email": "priya.patel@example.com",
+    "createdAt": "2026-12-04T11:45:00.000Z"
+  },
+  {
+    "id": "4031",
+    "name": "Hannah Reed",
+    "email": "hannah.reed@example.com",
+    "createdAt": "2026-12-05T16:20:00.000Z"
+  }
+]
