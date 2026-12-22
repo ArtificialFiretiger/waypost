@@ -1,5 +1,5 @@
 import { createSeedData } from '../data/seed';
-import type { ClubData } from '../types';
+import type { ClubBackupData, ClubData } from '../types';
 
 const STORAGE_KEY = 'waypost-walking-group-v1';
 
@@ -35,7 +35,7 @@ export function saveClubData(data: ClubData): boolean {
   }
 }
 
-export function exportClubJson(data: ClubData): void {
+export function exportClubJson(data: ClubBackupData): void {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

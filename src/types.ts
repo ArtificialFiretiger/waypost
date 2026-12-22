@@ -151,6 +151,10 @@ export interface ClubData {
   unitSystem: 'km' | 'mi';
 }
 
+export interface ClubBackupData extends ClubData {
+  members?: Member[];
+}
+
 export type GpxSourceProvider =
   | 'waymarked-trails'
   | 'osm-traces'

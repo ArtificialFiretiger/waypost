@@ -553,7 +553,7 @@ export function RouteMap({
 
   return (
     <div
-      className={`relative w-full overflow-hidden rounded-xl border border-[#E2E6E0] bg-[#EEF2EC] ${heightClassName}`}
+      className={`relative isolate z-0 w-full overflow-hidden rounded-xl border border-[#E2E6E0] bg-[#EEF2EC] ${heightClassName}`}
     >
       <div ref={containerRef} className="h-full w-full" />
 

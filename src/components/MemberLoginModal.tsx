@@ -52,7 +52,7 @@ export function MemberLoginModal({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-[#121915]/50 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[1200] flex items-center justify-center bg-[#121915]/50 p-4 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="member-login-title"

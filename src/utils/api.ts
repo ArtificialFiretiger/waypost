@@ -303,6 +303,20 @@ export const api = {
       token
     ),
 
+  adminUpdateMember: (
+    token: string,
+    currentId: string,
+    input: { id: string; name: string; email: string }
+  ) =>
+    requestJson<Member>(
+      `/api/admin/members/${encodeURIComponent(currentId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      },
+      token
+    ),
+
   adminDeleteMember: (token: string, id: string) =>
     requestJson<{ ok: boolean }>(
       `/api/admin/members/${encodeURIComponent(id)}`,
@@ -310,8 +324,11 @@ export const api = {
       token
     ),
 
-  adminImportBackup: (token: string, payload: { walks: Walk[]; routes: GpxRoute[] }) =>
-    requestJson<{ walks: Walk[]; routes: GpxRoute[] }>(
+  adminImportBackup: (
+    token: string,
+    payload: { walks: Walk[]; routes: GpxRoute[]; members?: Member[] }
+  ) =>
+    requestJson<{ walks: Walk[]; routes: GpxRoute[]; members: Member[] }>(
       '/api/import',
       {
         method: 'POST',

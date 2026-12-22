@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   Download,
   Lock,
   LogOut,
+  Pencil,
   RotateCcw,
   ShieldCheck,
   Trash2,
   Upload,
   UserPlus,
+  X,
 } from 'lucide-react';
-import type { ClubData, GpxRoute, Member, MemberPublic, Walk } from '../types';
+import type { ClubBackupData, GpxRoute, Member, MemberPublic, Walk } from '../types';
 import { api, type AdminStatusResponse } from '../utils/api';
 import { exportClubJson } from '../utils/storage';
 
@@ -52,6 +55,14 @@ export function AdminView({
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
   const [savingMember, setSavingMember] = useState(false);
+
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [editId, setEditId] = useState('');
+  const [editName, setEditName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [updatingMember, setUpdatingMember] = useState(false);
+  const [directoryError, setDirectoryError] = useState<string | null>(null);
+  const [directorySuccess, setDirectorySuccess] = useState<string | null>(null);
 
   const [adminMessage, setAdminMessage] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -185,16 +196,106 @@ export function AdminView({
     }
   };
 
+  const handleStartEdit = (member: Member) => {
+    setDirectoryError(null);
+    setDirectorySuccess(null);
+    setEditingMemberId(member.id);
+    setEditId(member.id);
+    setEditName(member.name);
+    setEditEmail(member.email);
+  };
+
+  const handleCancelEdit = () => {
+    setEditingMemberId(null);
+    setEditId('');
+    setEditName('');
+    setEditEmail('');
+    setDirectoryError(null);
+  };
+
+  const handleSaveEdit = async (originalId: string) => {
+    if (!adminToken) return;
+    setDirectoryError(null);
+    setDirectorySuccess(null);
+    const trimmedId = editId.trim();
+    const trimmedName = editName.trim();
+    const trimmedEmail = editEmail.trim().toLowerCase();
+
+    if (!trimmedId) {
+      setDirectoryError('Member ID cannot be empty.');
+      return;
+    }
+    if (trimmedName.length < 2) {
+      setDirectoryError('Please enter the member name.');
+      return;
+    }
+    if (!trimmedEmail) {
+      setDirectoryError('Please enter a valid email address.');
+      return;
+    }
+
+    const prevMember = members.find((m) => m.id === originalId);
+    setUpdatingMember(true);
+    try {
+      const updated = await api.adminUpdateMember(adminToken, originalId, {
+        id: trimmedId,
+        name: trimmedName,
+        email: trimmedEmail,
+      });
+      const nextMembers = members.map((m) => (m.id === originalId ? updated : m));
+      setMembers(nextMembers);
+      onMembersChanged(nextMembers.map((m) => ({ id: m.id, name: m.name })));
+      setEditingMemberId(null);
+      setDirectorySuccess(`Updated ${updated.name} (ID ${updated.id}).`);
+
+      if (prevMember && (prevMember.id !== updated.id || prevMember.name !== updated.name)) {
+        try {
+          const boot = await api.bootstrap();
+          onDataReplaced(boot.walks, boot.routes, boot.members);
+        } catch {
+          // Keep updated member list even if optional walk refresh fails
+        }
+      }
+    } catch (err) {
+      setDirectoryError(err instanceof Error ? err.message : 'Could not update member.');
+    } finally {
+      setUpdatingMember(false);
+    }
+  };
+
   const handleDeleteMember = async (id: string) => {
     if (!adminToken) return;
     setFormError(null);
+    setDirectoryError(null);
+    setDirectorySuccess(null);
     try {
       await api.adminDeleteMember(adminToken, id);
+      if (editingMemberId === id) {
+        setEditingMemberId(null);
+      }
       const updated = members.filter((m) => m.id !== id);
       setMembers(updated);
       onMembersChanged(updated.map((m) => ({ id: m.id, name: m.name })));
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Could not remove member.');
+      setDirectoryError(err instanceof Error ? err.message : 'Could not remove member.');
+    }
+  };
+
+  const handleExport = async () => {
+    if (!adminToken) return;
+    setAdminMessage(null);
+    try {
+      const exportMembers =
+        members.length > 0 || !loadingMembers ? members : await api.adminListMembers(adminToken);
+      exportClubJson({
+        walkerName,
+        walks,
+        routes,
+        members: exportMembers,
+        unitSystem,
+      });
+    } catch (err) {
+      setAdminMessage(err instanceof Error ? err.message : 'Could not export JSON backup.');
     }
   };
 
@@ -203,20 +304,30 @@ export function AdminView({
     setAdminMessage(null);
     try {
       const raw = await file.text();
-      const parsed = JSON.parse(raw) as Partial<ClubData>;
+      const parsed = JSON.parse(raw) as Partial<ClubBackupData>;
       if (!Array.isArray(parsed.walks) || !Array.isArray(parsed.routes)) {
         throw new Error('Backup JSON must include walks and routes arrays.');
       }
+      if (parsed.members !== undefined && !Array.isArray(parsed.members)) {
+        throw new Error('Backup members field must be an array when included.');
+      }
+      const hasMembers = Array.isArray(parsed.members);
       const res = await api.adminImportBackup(adminToken, {
         walks: parsed.walks,
         routes: parsed.routes,
+        ...(hasMembers ? { members: parsed.members } : {}),
       });
+      setMembers(res.members);
       onDataReplaced(
         res.walks,
         res.routes,
-        members.map((m) => ({ id: m.id, name: m.name }))
+        res.members.map((m) => ({ id: m.id, name: m.name }))
       );
-      setAdminMessage(`Imported ${res.walks.length} walks and ${res.routes.length} routes to server storage.`);
+      setAdminMessage(
+        hasMembers
+          ? `Imported ${res.walks.length} walks, ${res.routes.length} routes, and ${res.members.length} members to server storage.`
+          : `Imported ${res.walks.length} walks and ${res.routes.length} routes to server storage.`
+      );
     } catch (err) {
       setAdminMessage(err instanceof Error ? err.message : 'Could not import JSON backup.');
     }
@@ -444,6 +555,21 @@ export function AdminView({
           />
         </div>
 
+        {(directoryError || directorySuccess) && (
+          <div className="border-b border-[#EAECE7] px-6 py-3">
+            {directoryError && (
+              <p role="alert" className="text-sm text-[#A63A2B]">
+                {directoryError}
+              </p>
+            )}
+            {directorySuccess && (
+              <p role="status" className="text-sm text-[#1F5A3F]">
+                {directorySuccess}
+              </p>
+            )}
+          </div>
+        )}
+
         {loadingMembers ? (
           <div className="p-6 text-sm text-[#64736A]">Loading members…</div>
         ) : filteredMembers.length === 0 ? (
@@ -462,25 +588,124 @@ export function AdminView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EAECE7]">
-                {filteredMembers.map((member) => (
-                  <tr key={member.id} className="transition-colors hover:bg-[#F9FAF8]">
-                    <td className="px-6 py-3 font-mono text-xs tabular-nums text-[#3B4941]">
-                      {member.id}
-                    </td>
-                    <td className="px-6 py-3 font-medium text-[#17201B]">{member.name}</td>
-                    <td className="px-6 py-3 text-[#526058]">{member.email}</td>
-                    <td className="px-6 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteMember(member.id)}
-                        className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-[#A63A2B] hover:bg-[#FBECEB]"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>Remove</span>
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {filteredMembers.map((member) => {
+                  const isEditing = editingMemberId === member.id;
+                  return (
+                    <tr
+                      key={member.id}
+                      className={`transition-colors ${
+                        isEditing ? 'bg-[#F4F8F5]' : 'hover:bg-[#F9FAF8]'
+                      }`}
+                    >
+                      <td className="px-6 py-3 font-mono text-xs tabular-nums text-[#3B4941]">
+                        {isEditing ? (
+                          <input
+                            type="text"
+                            aria-label="Edit member ID"
+                            value={editId}
+                            onChange={(e) => setEditId(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveEdit(member.id);
+                              } else if (e.key === 'Escape') {
+                                handleCancelEdit();
+                              }
+                            }}
+                            className="w-28 rounded-md border border-[#B8C4BA] bg-white px-2.5 py-1.5 font-mono text-xs tabular-nums text-[#17201B] focus:border-[#1F5A3F] focus:outline-none focus:ring-2 focus:ring-[#1F5A3F]/15"
+                          />
+                        ) : (
+                          member.id
+                        )}
+                      </td>
+                      <td className="px-6 py-3 font-medium text-[#17201B]">
+                        {isEditing ? (
+                          <input
+                            type="text"
+                            aria-label="Edit member name"
+                            value={editName}
+                            onChange={(e) => setEditName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveEdit(member.id);
+                              } else if (e.key === 'Escape') {
+                                handleCancelEdit();
+                              }
+                            }}
+                            className="w-full min-w-[140px] rounded-md border border-[#B8C4BA] bg-white px-2.5 py-1.5 text-sm font-normal text-[#17201B] focus:border-[#1F5A3F] focus:outline-none focus:ring-2 focus:ring-[#1F5A3F]/15"
+                          />
+                        ) : (
+                          member.name
+                        )}
+                      </td>
+                      <td className="px-6 py-3 text-[#526058]">
+                        {isEditing ? (
+                          <input
+                            type="email"
+                            aria-label="Edit member email"
+                            value={editEmail}
+                            onChange={(e) => setEditEmail(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveEdit(member.id);
+                              } else if (e.key === 'Escape') {
+                                handleCancelEdit();
+                              }
+                            }}
+                            className="w-full min-w-[190px] rounded-md border border-[#B8C4BA] bg-white px-2.5 py-1.5 text-sm text-[#17201B] focus:border-[#1F5A3F] focus:outline-none focus:ring-2 focus:ring-[#1F5A3F]/15"
+                          />
+                        ) : (
+                          member.email
+                        )}
+                      </td>
+                      <td className="px-6 py-3 text-right">
+                        {isEditing ? (
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              disabled={updatingMember}
+                              onClick={() => void handleSaveEdit(member.id)}
+                              className="inline-flex items-center gap-1 rounded-md bg-[#1F5A3F] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#174631] disabled:opacity-60 whitespace-nowrap"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              <span>{updatingMember ? 'Saving…' : 'Save'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={updatingMember}
+                              onClick={handleCancelEdit}
+                              className="inline-flex items-center gap-1 rounded-md border border-[#D4DAD2] bg-white px-2.5 py-1.5 text-xs font-medium text-[#526058] hover:bg-[#F3F5F1] hover:text-[#17201B] disabled:opacity-60 whitespace-nowrap"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                              <span>Cancel</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEdit(member)}
+                              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-[#1F5A3F] hover:bg-[#EAF2ED] whitespace-nowrap"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteMember(member.id)}
+                              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-[#A63A2B] hover:bg-[#FBECEB] whitespace-nowrap"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Remove</span>
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -501,7 +726,7 @@ export function AdminView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => exportClubJson({ walkerName, walks, routes, unitSystem })}
+              onClick={() => void handleExport()}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4DAD2] px-3.5 py-2 text-xs font-medium text-[#17201B] hover:bg-[#F3F5F1] whitespace-nowrap shrink-0"
             >
               <Download className="h-3.5 w-3.5 text-[#1F5A3F]" />

@@ -3083,6 +3083,120 @@ if ($method === 'POST' && $route === '/api/admin/members') {
     respond(201, $member);
 }
 
+if ($method === 'PUT' && preg_match('#^/api/admin/members/([a-zA-Z0-9_-]{1,48})$#', $route, $m)) {
+    requireAdmin($dataDir);
+    $currentId = $m[1];
+    $body = readBody();
+    $nextId = cleanStr($body['id'] ?? '', 32);
+    $name = cleanStr($body['name'] ?? '', 80);
+    $email = strtolower(cleanStr($body['email'] ?? '', 140));
+
+    if ($nextId === '' || !validId($nextId)) {
+        respond(400, ['error' => 'Member ID can only contain letters, numbers, hyphens, or underscores.']);
+    }
+    if (strlen($name) < 2) {
+        respond(400, ['error' => 'Please enter the member name.']);
+    }
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        respond(400, ['error' => 'Please enter a valid email address.']);
+    }
+
+    $members = readJson($dataDir, 'members.json', []);
+    $targetIdx = null;
+    foreach ($members as $idx => $row) {
+        if ((string) ($row['id'] ?? '') === $currentId) {
+            $targetIdx = $idx;
+            break;
+        }
+    }
+    if ($targetIdx === null) {
+        respond(404, ['error' => 'Member not found.']);
+    }
+
+    foreach ($members as $idx => $row) {
+        if ($idx === $targetIdx) {
+            continue;
+        }
+        if (strtolower((string) ($row['email'] ?? '')) === $email) {
+            respond(409, ['error' => 'A member with this email already exists.']);
+        }
+        if (strtolower((string) ($row['id'] ?? '')) === strtolower($nextId)) {
+            respond(409, ['error' => 'Member ID is already in use.']);
+        }
+    }
+
+    $prevMember = $members[$targetIdx];
+    $prevId = (string) ($prevMember['id'] ?? $currentId);
+    $prevName = (string) ($prevMember['name'] ?? '');
+    $updatedMember = [
+        'id' => $nextId,
+        'name' => $name,
+        'email' => $email,
+        'createdAt' => (string) ($prevMember['createdAt'] ?? gmdate('c')),
+    ];
+    $members[$targetIdx] = $updatedMember;
+    writeJsonAtomic($dataDir, 'members.json', $members);
+
+    if ($prevId !== $nextId || $prevName !== $name) {
+        $sessions = readJson($dataDir, 'sessions.json', []);
+        $sessionsChanged = false;
+        foreach ($sessions as $hash => $sess) {
+            if (($sess['role'] ?? '') === 'member' && (string) ($sess['memberId'] ?? '') === $prevId) {
+                $sessions[$hash]['memberId'] = $nextId;
+                $sessions[$hash]['memberName'] = $name;
+                $sessionsChanged = true;
+            }
+        }
+        if ($sessionsChanged) {
+            writeJsonAtomic($dataDir, 'sessions.json', $sessions);
+        }
+
+        $walks = readJson($dataDir, 'walks.json', []);
+        $walksChanged = false;
+        foreach ($walks as $wIdx => $walk) {
+            $changed = false;
+            if ((string) ($walk['createdById'] ?? '') === $prevId) {
+                $walk['createdById'] = $nextId;
+                if ($prevName !== $name && (string) ($walk['createdBy'] ?? '') === $prevName) {
+                    $walk['createdBy'] = $name;
+                }
+                $changed = true;
+            }
+            if (is_array($walk['comments'] ?? null)) {
+                foreach ($walk['comments'] as $cIdx => $comment) {
+                    if ((string) ($comment['authorId'] ?? '') === $prevId) {
+                        $walk['comments'][$cIdx]['authorId'] = $nextId;
+                        if ($prevName !== $name && (string) ($comment['authorName'] ?? '') === $prevName) {
+                            $walk['comments'][$cIdx]['authorName'] = $name;
+                        }
+                        $changed = true;
+                    }
+                }
+            }
+            if (is_array($walk['history'] ?? null)) {
+                foreach ($walk['history'] as $hIdx => $hist) {
+                    if ((string) ($hist['actorId'] ?? '') === $prevId) {
+                        $walk['history'][$hIdx]['actorId'] = $nextId;
+                        if ($prevName !== $name && (string) ($hist['actorName'] ?? '') === $prevName) {
+                            $walk['history'][$hIdx]['actorName'] = $name;
+                        }
+                        $changed = true;
+                    }
+                }
+            }
+            if ($changed) {
+                $walks[$wIdx] = $walk;
+                $walksChanged = true;
+            }
+        }
+        if ($walksChanged) {
+            writeJsonAtomic($dataDir, 'walks.json', $walks);
+        }
+    }
+
+    respond(200, $updatedMember);
+}
+
 if ($method === 'DELETE' && preg_match('#^/api/admin/members/([a-zA-Z0-9_-]{1,48})$#', $route, $m)) {
     requireAdmin($dataDir);
     $members = readJson($dataDir, 'members.json', []);
@@ -3094,11 +3208,48 @@ if ($method === 'DELETE' && preg_match('#^/api/admin/members/([a-zA-Z0-9_-]{1,48
     respond(200, ['ok' => true]);
 }
 
+function sanitizeImportedMembers(array $rawList): array
+{
+    $out = [];
+    $seenIds = [];
+    $seenEmails = [];
+    foreach ($rawList as $raw) {
+        if (!is_array($raw)) {
+            continue;
+        }
+        $id = cleanStr($raw['id'] ?? '', 32);
+        $name = cleanStr($raw['name'] ?? '', 80);
+        $email = strtolower(cleanStr($raw['email'] ?? '', 140));
+        if ($id === '' || !validId($id) || strlen($name) < 2 || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            continue;
+        }
+        $idKey = strtolower($id);
+        if (isset($seenIds[$idKey]) || isset($seenEmails[$email])) {
+            continue;
+        }
+        $seenIds[$idKey] = true;
+        $seenEmails[$email] = true;
+        $rawCreated = cleanStr($raw['createdAt'] ?? '', 40);
+        $ts = $rawCreated !== '' ? strtotime($rawCreated) : false;
+        $createdAt = $ts !== false ? gmdate('c', $ts) : gmdate('c');
+        $out[] = [
+            'id' => $id,
+            'name' => $name,
+            'email' => $email,
+            'createdAt' => $createdAt,
+        ];
+    }
+    return $out;
+}
+
 if ($method === 'POST' && $route === '/api/import') {
     requireAdmin($dataDir);
     $body = readBody();
     if (!is_array($body['walks'] ?? null) || !is_array($body['routes'] ?? null)) {
         respond(400, ['error' => 'Backup JSON must include walks and routes arrays.']);
+    }
+    if (array_key_exists('members', $body) && !is_array($body['members'])) {
+        respond(400, ['error' => 'Backup members field must be an array when provided.']);
     }
     $walks = [];
     foreach ($body['walks'] as $rawWalk) {
@@ -3118,9 +3269,16 @@ if ($method === 'POST' && $route === '/api/import') {
             }
         }
     }
+    $hasMembers = array_key_exists('members', $body);
+    $members = $hasMembers
+        ? sanitizeImportedMembers($body['members'])
+        : readJson($dataDir, 'members.json', []);
     writeJsonAtomic($dataDir, 'walks.json', $walks);
     writeJsonAtomic($dataDir, 'routes.json', $routes);
-    respond(200, ['walks' => $walks, 'routes' => $routes]);
+    if ($hasMembers) {
+        writeJsonAtomic($dataDir, 'members.json', $members);
+    }
+    respond(200, ['walks' => $walks, 'routes' => $routes, 'members' => $members]);
 }
 
 if ($method === 'POST' && $route === '/api/admin/reset-samples') {

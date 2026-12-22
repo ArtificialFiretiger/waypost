@@ -3422,6 +3422,132 @@ async function startServer() {
     res.status(201).json(result.member);
   });
 
+  app.put('/api/admin/members/:id', requireAdmin, async (req, res) => {
+    const currentId = cleanString(req.params.id, 48);
+    if (!ID_RE.test(currentId)) {
+      res.status(400).json({ error: 'Invalid member ID.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const nextId = cleanString(body.id, 32);
+    const name = cleanString(body.name, 80);
+    const email = cleanString(body.email, 140).toLowerCase();
+
+    if (!nextId || !ID_RE.test(nextId)) {
+      res.status(400).json({ error: 'Member ID can only contain letters, numbers, hyphens, or underscores.' });
+      return;
+    }
+    if (!name || name.length < 2) {
+      res.status(400).json({ error: 'Please enter the member name.' });
+      return;
+    }
+    if (!EMAIL_RE.test(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    const result = await withWriteLock((): { status: number; error?: string; member?: Member } => {
+      const members = readJsonFile<Member[]>('members.json', []);
+      const targetIdx = members.findIndex((m) => m.id === currentId);
+      if (targetIdx === -1) {
+        return { status: 404, error: 'Member not found.' };
+      }
+
+      if (members.some((m, i) => i !== targetIdx && m.email.toLowerCase() === email)) {
+        return { status: 409, error: 'A member with this email already exists.' };
+      }
+      if (members.some((m, i) => i !== targetIdx && m.id.toLowerCase() === nextId.toLowerCase())) {
+        return { status: 409, error: `Member ID "${nextId}" is already in use.` };
+      }
+
+      const prevMember = members[targetIdx];
+      const updatedMember: Member = {
+        ...prevMember,
+        id: nextId,
+        name,
+        email,
+      };
+      const nextMembers = members.map((m, i) => (i === targetIdx ? updatedMember : m));
+      writeJsonAtomic('members.json', nextMembers);
+
+      if (prevMember.id !== nextId || prevMember.name !== name) {
+        for (const sess of sessions.values()) {
+          if (sess.role === 'member' && sess.memberId === prevMember.id) {
+            sess.memberId = nextId;
+            sess.memberName = name;
+          }
+        }
+
+        const walks = readJsonFile<Walk[]>('walks.json', []);
+        let walksChanged = false;
+        const nextWalks = walks.map((walk) => {
+          let changed = false;
+          let updatedWalk = walk;
+          if (walk.createdById === prevMember.id) {
+            changed = true;
+            updatedWalk = {
+              ...updatedWalk,
+              createdById: nextId,
+              ...(prevMember.name !== name && updatedWalk.createdBy === prevMember.name
+                ? { createdBy: name }
+                : {}),
+            };
+          }
+          if (Array.isArray(walk.comments)) {
+            const nextComments = walk.comments.map((c) => {
+              if (c.authorId === prevMember.id) {
+                changed = true;
+                return {
+                  ...c,
+                  authorId: nextId,
+                  ...(prevMember.name !== name && c.authorName === prevMember.name
+                    ? { authorName: name }
+                    : {}),
+                };
+              }
+              return c;
+            });
+            if (changed) {
+              updatedWalk = { ...updatedWalk, comments: nextComments };
+            }
+          }
+          if (Array.isArray(walk.history)) {
+            const nextHistory = walk.history.map((h) => {
+              if (h.actorId === prevMember.id) {
+                changed = true;
+                return {
+                  ...h,
+                  actorId: nextId,
+                  ...(prevMember.name !== name && h.actorName === prevMember.name
+                    ? { actorName: name }
+                    : {}),
+                };
+              }
+              return h;
+            });
+            if (changed) {
+              updatedWalk = { ...updatedWalk, history: nextHistory };
+            }
+          }
+          if (changed) walksChanged = true;
+          return updatedWalk;
+        });
+        if (walksChanged) {
+          writeJsonAtomic('walks.json', nextWalks);
+        }
+      }
+
+      return { status: 200, member: updatedMember };
+    });
+
+    if (result.error) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result.member);
+  });
+
   app.delete('/api/admin/members/:id', requireAdmin, async (req, res) => {
     const id = req.params.id;
     if (!ID_RE.test(id)) {
@@ -3458,24 +3584,63 @@ async function startServer() {
     res.json(payload);
   });
 
+  function sanitizeImportedMembers(rawList: unknown[]): Member[] {
+    const out: Member[] = [];
+    const seenIds = new Set<string>();
+    const seenEmails = new Set<string>();
+    for (const raw of rawList) {
+      if (!raw || typeof raw !== 'object') continue;
+      const obj = raw as Record<string, unknown>;
+      const id = cleanString(obj.id, 32);
+      const name = cleanString(obj.name, 80);
+      const email = cleanString(obj.email, 140).toLowerCase();
+      if (!id || !ID_RE.test(id) || name.length < 2 || !EMAIL_RE.test(email)) continue;
+      const idKey = id.toLowerCase();
+      if (seenIds.has(idKey) || seenEmails.has(email)) continue;
+      seenIds.add(idKey);
+      seenEmails.add(email);
+      const rawCreatedAt = cleanString(obj.createdAt, 40);
+      const parsedDate = rawCreatedAt ? new Date(rawCreatedAt) : null;
+      const createdAt =
+        parsedDate && !Number.isNaN(parsedDate.getTime())
+          ? parsedDate.toISOString()
+          : new Date().toISOString();
+      out.push({ id, name, email, createdAt });
+    }
+    return out;
+  }
+
   app.post('/api/import', requireAdmin, async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     if (!Array.isArray(body.walks) || !Array.isArray(body.routes)) {
       res.status(400).json({ error: 'Backup JSON must include walks and routes arrays.' });
       return;
     }
+    if (body.members !== undefined && !Array.isArray(body.members)) {
+      res.status(400).json({ error: 'Backup members field must be an array when provided.' });
+      return;
+    }
+
     const walks = body.walks
       .map((w) => sanitizeWalkPayload(w))
       .filter((w): w is Walk => w !== null);
     const routes = body.routes
       .map((r) => sanitizeRoutePayload(r))
       .filter((r): r is GpxRoute => r !== null);
+    const importedMembers = Array.isArray(body.members)
+      ? sanitizeImportedMembers(body.members)
+      : null;
 
-    await withWriteLock(() => {
+    const finalMembers = await withWriteLock(() => {
       writeJsonAtomic('walks.json', walks);
       writeJsonAtomic('routes.json', routes);
+      if (importedMembers !== null) {
+        writeJsonAtomic('members.json', importedMembers);
+        return importedMembers;
+      }
+      return readJsonFile<Member[]>('members.json', []);
     });
-    res.json({ walks, routes });
+    res.json({ walks, routes, members: finalMembers });
   });
 
   // Never expose server-side data or php directories directly
