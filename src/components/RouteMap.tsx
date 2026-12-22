@@ -230,10 +230,13 @@ export function RouteMap({
   compactControls = false,
 }: RouteMapProps) {
   const [mapLayer, setMapLayer] = useState<MapLayerType>('terrain');
+  const [tileNotice, setTileNotice] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const mountedLayerRef = useRef<MapLayerType | null>(null);
+  const needsFitRef = useRef(false);
   const secondaryLayerRef = useRef<L.LayerGroup | null>(null);
   const activeLayerRef = useRef<L.LayerGroup | null>(null);
   const walkMarkersLayerRef = useRef<L.LayerGroup | null>(null);
@@ -365,6 +368,12 @@ export function RouteMap({
     if (!map) return;
     const pts = boundsPointsRef.current;
     if (pts.length === 0) return;
+    const size = map.getSize();
+    if (size.x === 0 || size.y === 0) {
+      needsFitRef.current = true;
+      return;
+    }
+    needsFitRef.current = false;
     if (pts.length === 1) {
       map.setView([pts[0].lat, pts[0].lng], 13, { animate: false });
       return;
@@ -375,12 +384,46 @@ export function RouteMap({
     }
   }, []);
 
+  const attachTileLayer = useCallback((map: L.Map, layer: MapLayerType) => {
+    const spec = TILE_LAYERS[layer];
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current);
+      tileLayerRef.current = null;
+    }
+    let loadedCount = 0;
+    let errorCount = 0;
+    let fellBack = false;
+    const nextLayer = L.tileLayer(spec.url, {
+      attribution: spec.attribution,
+      maxZoom: spec.maxZoom,
+    });
+    nextLayer.on('tileload', () => {
+      loadedCount += 1;
+    });
+    nextLayer.on('tileerror', () => {
+      if (tileLayerRef.current !== nextLayer) return;
+      errorCount += 1;
+      if (!fellBack && loadedCount === 0 && errorCount >= 4 && layer === 'terrain') {
+        fellBack = true;
+        setTileNotice('Terrain tiles unavailable — switched to Map view.');
+        setMapLayer('roadmap');
+      }
+    });
+    nextLayer.addTo(map);
+    nextLayer.bringToBack();
+    tileLayerRef.current = nextLayer;
+    mountedLayerRef.current = layer;
+    map.setMaxZoom(spec.maxZoom);
+    if (map.getZoom() > spec.maxZoom) {
+      map.setZoom(spec.maxZoom);
+    }
+  }, []);
+
   // Initialise Leaflet map instance once
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
-    const initialSpec = TILE_LAYERS.terrain;
     const map = L.map(el, {
       center: [defaultCenter.lat, defaultCenter.lng],
       zoom: defaultZoom,
@@ -391,10 +434,7 @@ export function RouteMap({
     L.control.zoom({ position: 'topleft' }).addTo(map);
     L.control.attribution({ position: 'bottomright', prefix: false }).addTo(map);
 
-    const tiles = L.tileLayer(initialSpec.url, {
-      attribution: initialSpec.attribution,
-      maxZoom: initialSpec.maxZoom,
-    }).addTo(map);
+    attachTileLayer(map, mapLayer);
 
     const secondaryGroup = L.layerGroup().addTo(map);
     const activeGroup = L.layerGroup().addTo(map);
@@ -403,7 +443,6 @@ export function RouteMap({
     const editorGroup = L.layerGroup().addTo(map);
 
     mapRef.current = map;
-    tileLayerRef.current = tiles;
     secondaryLayerRef.current = secondaryGroup;
     activeLayerRef.current = activeGroup;
     walkMarkersLayerRef.current = walkGroup;
@@ -450,6 +489,12 @@ export function RouteMap({
 
     const ro = new ResizeObserver(() => {
       map.invalidateSize({ animate: false });
+      if (needsFitRef.current) {
+        const size = map.getSize();
+        if (size.x > 0 && size.y > 0) {
+          fitNow();
+        }
+      }
     });
     ro.observe(el);
 
@@ -460,6 +505,8 @@ export function RouteMap({
       map.remove();
       mapRef.current = null;
       tileLayerRef.current = null;
+      mountedLayerRef.current = null;
+      needsFitRef.current = false;
       secondaryLayerRef.current = null;
       activeLayerRef.current = null;
       walkMarkersLayerRef.current = null;
@@ -474,22 +521,9 @@ export function RouteMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-
-    const spec = TILE_LAYERS[mapLayer];
-    if (tileLayerRef.current) {
-      map.removeLayer(tileLayerRef.current);
-    }
-    const nextLayer = L.tileLayer(spec.url, {
-      attribution: spec.attribution,
-      maxZoom: spec.maxZoom,
-    }).addTo(map);
-    nextLayer.bringToBack();
-    tileLayerRef.current = nextLayer;
-    map.setMaxZoom(spec.maxZoom);
-    if (map.getZoom() > spec.maxZoom) {
-      map.setZoom(spec.maxZoom);
-    }
-  }, [mapLayer]);
+    if (mountedLayerRef.current === mapLayer && tileLayerRef.current) return;
+    attachTileLayer(map, mapLayer);
+  }, [mapLayer, attachTileLayer]);
 
   // Cursor hint when map is pickable or editing waypoints
   useEffect(() => {
@@ -791,9 +825,9 @@ export function RouteMap({
 
   return (
     <div
-      className={`relative isolate z-0 w-full overflow-hidden rounded-xl border border-[#E2E6E0] bg-[#EEF2EC] ${heightClassName}`}
+      className={`relative isolate z-0 flex w-full flex-col overflow-hidden rounded-xl border border-[#E2E6E0] bg-[#EEF2EC] ${heightClassName}`}
     >
-      <div ref={containerRef} className="h-full w-full" />
+      <div ref={containerRef} className="min-h-0 w-full flex-1" />
 
       {/* Clean Map Layer & Fit Controls */}
       <div className="pointer-events-auto absolute top-3 right-3 z-[500] flex items-center gap-2">
@@ -806,7 +840,10 @@ export function RouteMap({
             <button
               key={layer}
               type="button"
-              onClick={() => setMapLayer(layer)}
+              onClick={() => {
+                setTileNotice(null);
+                setMapLayer(layer);
+              }}
               className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize transition-colors whitespace-nowrap shrink-0 ${
                 mapLayer === layer
                   ? 'bg-[#1F5A3F] text-white'
@@ -836,6 +873,12 @@ export function RouteMap({
           </button>
         )}
       </div>
+
+      {tileNotice && (
+        <div className="pointer-events-none absolute top-14 right-3 z-[450] rounded-lg border border-[#D8DDD5] bg-white/95 px-2.5 py-1 text-[11px] font-medium text-[#526058] shadow-xs">
+          {tileNotice}
+        </div>
+      )}
 
       {(editorActive || pickable) && (
         <div className="pointer-events-none absolute bottom-3 left-3 z-[450] flex items-center gap-1.5 rounded-lg border border-[#D8DDD5] bg-white/95 px-2.5 py-1.5 text-xs text-[#17201B] shadow-xs">

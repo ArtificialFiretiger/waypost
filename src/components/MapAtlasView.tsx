@@ -1723,8 +1723,8 @@ export function MapAtlasView({
       </aside>
 
       {/* Main map + optional synced elevation chart */}
-      <section className="flex min-h-[500px] flex-1 flex-col gap-3 bg-[#F6F7F4] p-4">
-        <div className="min-h-[380px] flex-1">
+      <section className="flex min-h-[500px] min-w-0 flex-1 flex-col gap-3 bg-[#F6F7F4] p-4 lg:min-h-0">
+        <div className="flex min-h-[420px] flex-1 flex-col lg:min-h-0">
           <RouteMap
             walks={layerMode === 'editor' ? [] : walks}
             selectedWalkId={layerMode === 'walks' ? selectedWalkId : null}
@@ -1762,7 +1762,7 @@ export function MapAtlasView({
             onEditorAddPoint={handleAddEditorPoint}
             onEditorMovePoint={handleMoveEditorPoint}
             onSelectEditorPoint={setSelectedEditorIndex}
-            heightClassName="h-full min-h-[380px]"
+            heightClassName="h-[440px] sm:h-[500px] lg:h-full lg:min-h-[360px]"
             unit={unit}
           />
         </div>
