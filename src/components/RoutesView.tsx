@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { CalendarPlus, Download, Pencil, Plus, Share2, Trash2, Upload } from 'lucide-react';
+import { CalendarPlus, Download, Pencil, Plus, Trash2, Upload } from 'lucide-react';
 import type { Difficulty, GpxRoute } from '../types';
 import {
   formatCoordinates,
@@ -41,7 +41,6 @@ export function RoutesView({
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | Difficulty>('All');
   const [query, setQuery] = useState('');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const filteredRoutes = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -58,25 +57,6 @@ export function RoutesView({
 
   const activeRoute =
     filteredRoutes.find((r) => r.id === selectedId) ?? filteredRoutes[0] ?? null;
-
-  const handleCopySummary = async (route: GpxRoute) => {
-    const text = `${route.name} (${route.region})\nDistance: ${formatDistance(
-      route.distanceKm,
-      unit
-    )} · Climb: +${formatElevation(route.elevationGainM, unit)} · Est. ${formatDuration(
-      route.estimatedMinutes
-    )}\nDifficulty: ${route.difficulty}\nStart: ${formatCoordinates(
-      route.points[0].lat,
-      route.points[0].lng
-    )}${route.description ? `\n${route.description}` : ''}`;
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedId(route.id);
-      window.setTimeout(() => setCopiedId(null), 2000);
-    } catch {
-      // Clipboard may be restricted
-    }
-  };
 
   return (
     <main className="mx-auto max-w-[1280px] px-5 py-8 sm:px-8">
@@ -237,14 +217,6 @@ export function RoutesView({
                   >
                     <Download className="h-3.5 w-3.5 text-[#1F5A3F]" />
                     <span>Download .gpx</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopySummary(activeRoute)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4DAD2] px-3 py-2 text-xs font-medium text-[#17201B] hover:bg-[#F3F5F1] whitespace-nowrap shrink-0"
-                  >
-                    <Share2 className="h-3.5 w-3.5 text-[#526058]" />
-                    <span>{copiedId === activeRoute.id ? 'Copied' : 'Share'}</span>
                   </button>
                   <button
                     type="button"

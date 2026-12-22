@@ -128,7 +128,7 @@ function sampleRouteIntoDraftWaypoints(route: GpxRoute): DraftWaypoint[] {
       id: makeWaypointId(),
       lat: wp.lat,
       lng: wp.lng,
-      name: wp.name || `Waypoint ${idx + 1}`,
+      name: wp.name || String(idx + 1),
       ...(wp.ele !== undefined ? { ele: wp.ele } : {}),
     }));
   }
@@ -152,7 +152,7 @@ function sampleRouteIntoDraftWaypoints(route: GpxRoute): DraftWaypoint[] {
       id: makeWaypointId(),
       lat: pt.lat,
       lng: pt.lng,
-      name: nearby?.name || (idx === 0 ? 'Start' : `Waypoint ${idx + 1}`),
+      name: nearby?.name || (idx === 0 ? 'Start' : String(idx + 1)),
       ...(pt.ele !== undefined ? { ele: pt.ele } : {}),
     };
   });
@@ -451,7 +451,7 @@ export function MapAtlasView({
         id: makeWaypointId(),
         lat: coords.lat,
         lng: coords.lng,
-        name: `Waypoint ${nextIdx + 1}`,
+        name: String(nextIdx + 1),
       };
       const nextPoints = [...prev, newPoint];
       pushUndoState(nextPoints);
@@ -887,14 +887,14 @@ export function MapAtlasView({
     const firstNamed = draftPoints[0]?.name?.trim();
     const resolvedName =
       draftName.trim() ||
-      (firstNamed && !/^Waypoint\s+\d+$/i.test(firstNamed)
+      (firstNamed && !/^(?:Waypoint\s+)?\d+$/i.test(firstNamed)
         ? `${firstNamed} Walk`
-        : 'Custom Waypoint Route');
+        : 'Custom Route');
 
     const waypoints: GpxWaypoint[] = draftPoints.map((pt, idx) => ({
       lat: Math.round(pt.lat * 1e6) / 1e6,
       lng: Math.round(pt.lng * 1e6) / 1e6,
-      name: (pt.name.trim() || `Waypoint ${idx + 1}`).slice(0, 80),
+      name: (pt.name.trim() || String(idx + 1)).slice(0, 80),
       ...(pt.ele !== undefined ? { ele: Math.round(pt.ele) } : {}),
     }));
 
@@ -1312,7 +1312,7 @@ export function MapAtlasView({
 
                 {draftPoints.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-[#CFD6CD] bg-[#F8FAF7] px-3.5 py-4 text-xs leading-relaxed text-[#526058]">
-                    Click anywhere on the map to place Waypoint 1, then keep clicking along trails, paths, or roads to auto-route between stops.
+                    Click anywhere on the map to place point 1, then keep clicking along trails, paths, or roads to auto-route between stops.
                   </div>
                 ) : (
                   <div className="space-y-1.5">
@@ -1339,12 +1339,8 @@ export function MapAtlasView({
                         >
                           <div className="flex items-center gap-2">
                             <span
-                              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white ${
-                                isSelected
-                                  ? 'bg-[#B4691E]'
-                                  : idx === 0
-                                    ? 'bg-[#1F5A3F]'
-                                    : 'bg-[#2C3E35]'
+                              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-black text-[11px] font-semibold text-white ${
+                                isSelected ? 'ring-2 ring-black/25' : ''
                               }`}
                             >
                               {idx + 1}

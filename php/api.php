@@ -967,6 +967,192 @@ function notifyInterestedByEmail(string $baseDir, array $walk, array $actor, str
     return $result;
 }
 
+function sanitizeBasePathPhp(mixed $raw): string
+{
+    if (!is_string($raw)) {
+        return '';
+    }
+    $trimmed = trim($raw);
+    if ($trimmed === '' || $trimmed === '/') {
+        return '';
+    }
+    if (!preg_match('#^/[a-zA-Z0-9._/-]*$#', $trimmed)) {
+        return '';
+    }
+    if (str_contains($trimmed, '..') || str_contains($trimmed, '//')) {
+        return '';
+    }
+    return rtrim($trimmed, '/');
+}
+
+function buildSafeWalkUrlPhp(string $walkId, mixed $rawBasePath = ''): string
+{
+    $safeBasePath = sanitizeBasePathPhp($rawBasePath);
+    if ($safeBasePath === '') {
+        // Infer subdirectory when deployed under e.g. /waypost/php/api.php
+        $scriptName = (string) ($_SERVER['SCRIPT_NAME'] ?? '');
+        if ($scriptName !== '' && str_contains($scriptName, '/php/')) {
+            $sub = substr($scriptName, 0, (int) strpos($scriptName, '/php/'));
+            $safeBasePath = sanitizeBasePathPhp($sub);
+        }
+    }
+
+    $envAppUrl = trim((string) (getenv('APP_URL') ?: ''));
+    if ($envAppUrl !== '' && $envAppUrl !== 'MY_APP_URL') {
+        $parts = @parse_url($envAppUrl);
+        if (is_array($parts) && in_array(strtolower((string) ($parts['scheme'] ?? '')), ['http', 'https'], true) && !empty($parts['host'])) {
+            $origin = strtolower((string) $parts['scheme']) . '://' . $parts['host']
+                . (isset($parts['port']) ? ':' . (int) $parts['port'] : '');
+            $envPath = sanitizeBasePathPhp($parts['path'] ?? '');
+            $finalPath = $safeBasePath !== '' ? $safeBasePath : $envPath;
+            return $origin . $finalPath . '/?walk=' . rawurlencode($walkId);
+        }
+    }
+
+    $fwdHost = trim((string) (explode(',', stripHeaderBreaks((string) ($_SERVER['HTTP_X_FORWARDED_HOST'] ?? '')))[0] ?? ''));
+    $rawHost = $fwdHost !== '' ? $fwdHost : trim(stripHeaderBreaks((string) ($_SERVER['HTTP_HOST'] ?? '')));
+    $safeHost = preg_match('/^[a-zA-Z0-9.-]+(?::\d{1,5})?$/', $rawHost)
+        ? $rawHost
+        : resolveDefaultMailDomain();
+
+    $fwdProto = strtolower(trim((string) (explode(',', stripHeaderBreaks((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')))[0] ?? '')));
+    $httpsOn = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off')
+        || ((int) ($_SERVER['SERVER_PORT'] ?? 0) === 443);
+    $isLocal = (bool) preg_match('/^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i', $safeHost);
+    $proto = in_array($fwdProto, ['http', 'https'], true)
+        ? $fwdProto
+        : ($httpsOn ? 'https' : ($isLocal ? 'http' : 'https'));
+
+    return $proto . '://' . $safeHost . $safeBasePath . '/?walk=' . rawurlencode($walkId);
+}
+
+function formatEmailDurationPhp(int|float $minutes): string
+{
+    $total = max(0, (int) round((float) $minutes));
+    $hrs = intdiv($total, 60);
+    $mins = $total % 60;
+    if ($hrs === 0) {
+        return $mins . ' min';
+    }
+    return $mins === 0 ? ($hrs . ' hr') : ($hrs . ' hr ' . $mins . ' min');
+}
+
+function sendInterestConfirmationEmail(
+    string $baseDir,
+    array $walk,
+    array $actor,
+    string $memberName,
+    mixed $rawBasePath = ''
+): array {
+    $members = readJson($baseDir, 'members.json', []);
+    $recipientEmail = '';
+    $actorId = (string) ($actor['memberId'] ?? '');
+    $targetNameLower = strtolower(trim($memberName));
+    if (is_array($members)) {
+        foreach ($members as $m) {
+            $email = sanitizeMailAddress($m['email'] ?? '');
+            if ($email === '') {
+                continue;
+            }
+            if (($actor['role'] ?? '') === 'member' && $actorId !== '' && (string) ($m['id'] ?? '') === $actorId) {
+                $recipientEmail = $email;
+                break;
+            }
+            if (strtolower(trim((string) ($m['name'] ?? ''))) === $targetNameLower) {
+                $recipientEmail = $email;
+                if (($actor['role'] ?? '') !== 'member') {
+                    break;
+                }
+            }
+        }
+    }
+
+    if ($recipientEmail === '') {
+        return [
+            'requested' => true,
+            'recipientCount' => 0,
+            'sentCount' => 0,
+            'skippedNames' => [$memberName],
+            'method' => 'none',
+            'message' => 'Marked as interested. No matching member email address was found for confirmation.',
+        ];
+    }
+
+    $walkId = (string) ($walk['id'] ?? '');
+    $walkUrl = buildSafeWalkUrlPhp($walkId, $rawBasePath);
+    $safeTitle = stripHeaderBreaks((string) ($walk['title'] ?? 'Walk'));
+    $safeLeader = stripHeaderBreaks((string) ($walk['leader'] ?? ''));
+    $safeLoc = stripHeaderBreaks((string) ($walk['locationName'] ?? ''));
+    $statusLabel = (($walk['status'] ?? 'scheduled') === 'cancelled') ? 'CANCELLED' : 'SCHEDULED';
+    $statusNote = trim((string) ($walk['statusNote'] ?? ''));
+    $coords = is_array($walk['coordinates'] ?? null) ? $walk['coordinates'] : ['lat' => 0.0, 'lng' => 0.0];
+    $lat = (float) ($coords['lat'] ?? 0.0);
+    $lng = (float) ($coords['lng'] ?? 0.0);
+    $coordsText = number_format($lat, 5, '.', '') . ', ' . number_format($lng, 5, '.', '');
+    $osmUrl = 'https://www.openstreetmap.org/?mlat=' . number_format($lat, 6, '.', '')
+        . '&mlon=' . number_format($lng, 6, '.', '')
+        . '#map=14/' . number_format($lat, 5, '.', '') . '/' . number_format($lng, 5, '.', '');
+    $distKm = number_format((float) ($walk['distanceKm'] ?? 0), 1, '.', '');
+    $eleM = (int) round((float) ($walk['elevationGainM'] ?? 0));
+    $durText = formatEmailDurationPhp((float) ($walk['estimatedMinutes'] ?? 60));
+    $difficulty = (string) ($walk['difficulty'] ?? 'Moderate');
+    $desc = trim((string) ($walk['description'] ?? ''));
+    $meetingPt = trim((string) ($walk['meetingPoint'] ?? ''));
+
+    $subject = 'Waypost walk details: ' . $safeTitle;
+    $lines = [
+        'Hi ' . $memberName . ',',
+        '',
+        'You are marked as interested in the walk "' . $safeTitle . '".',
+        '',
+        'View this walk: ' . $walkUrl,
+        '',
+        'Walk details:',
+        '- Status: ' . $statusLabel . ($statusNote !== '' ? ' (' . $statusNote . ')' : ''),
+        '- Date: ' . ($walk['date'] ?? '') . ' at ' . ($walk['time'] ?? ''),
+        '- Leader: ' . $safeLeader,
+        '- Meeting point: ' . $safeLoc . ($meetingPt !== '' ? ' — ' . $meetingPt : ''),
+        '- Coordinates: ' . $coordsText,
+        '- Map pin: ' . $osmUrl,
+        '- Distance: ' . $distKm . ' km',
+        '- Elevation gain: +' . $eleM . ' m',
+        '- Est. duration: ' . $durText,
+        '- Difficulty: ' . $difficulty,
+    ];
+    if ($desc !== '') {
+        $lines[] = '';
+        $lines[] = 'Notes:';
+        $lines[] = $desc;
+    }
+    $lines[] = '';
+    $lines[] = '— Waypost Walking Group';
+    $bodyText = implode("\n", $lines);
+
+    $dispatch = dispatchWaypostEmails($baseDir, [$recipientEmail], $subject, $bodyText);
+    $sentCount = (int) ($dispatch['sentCount'] ?? 0);
+    $method = (string) ($dispatch['method'] ?? 'unavailable');
+    $errDetail = trim((string) ($dispatch['error'] ?? ''));
+
+    $msg = $sentCount > 0
+        ? ('Marked as interested. Walk details email sent to ' . $recipientEmail . ($method === 'smtp' ? ' via SMTP.' : ' via PHP mail().'))
+        : ('Marked as interested, but the server could not send email' . ($errDetail !== '' ? ' (' . $errDetail . ')' : '.') . ' Check Admin -> Email delivery.');
+
+    $result = [
+        'requested' => true,
+        'recipientCount' => 1,
+        'sentCount' => $sentCount,
+        'skippedNames' => [],
+        'method' => $method,
+        'message' => $msg,
+    ];
+    if ($sentCount === 0 && ($actor['role'] ?? '') === 'admin') {
+        $result['mailtoHref'] = 'mailto:' . rawurlencode($recipientEmail)
+            . '?subject=' . rawurlencode($subject)
+            . '&body=' . rawurlencode($bodyText);
+    }
+    return $result;
+}
+
 function readSeedJson(string $seedDir, string $fileName): mixed
 {
     if ($seedDir === '' || !in_array($fileName, SEED_FILES, true)) {
@@ -2260,14 +2446,26 @@ if ($method === 'POST' && preg_match('#^/api/walks/([a-zA-Z0-9_-]{1,48})/interes
     foreach ($walks as $idx => $walk) {
         if (($walk['id'] ?? '') === $m[1]) {
             $list = is_array($walk['interestedMembers'] ?? null) ? $walk['interestedMembers'] : [];
+            $added = false;
             if (in_array($memberName, $list, true)) {
                 $list = array_values(array_filter($list, static fn(string $n): bool => $n !== $memberName));
             } else {
                 $list[] = $memberName;
+                $added = true;
             }
             $walks[$idx]['interestedMembers'] = $list;
             writeJsonAtomic($dataDir, 'walks.json', $walks);
-            respond(200, normalizeWalk($walks[$idx]));
+            $normalized = normalizeWalk($walks[$idx]);
+            if ($added) {
+                $normalized['emailNotification'] = sendInterestConfirmationEmail(
+                    $dataDir,
+                    $normalized,
+                    $actor,
+                    $memberName,
+                    $body['basePath'] ?? ''
+                );
+            }
+            respond(200, $normalized);
         }
     }
     respond(404, ['error' => 'Walk not found.']);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, Check, Mail, MapPin, Plus, Route, Upload, Users, X } from 'lucide-react';
 import { COVER_IMAGES } from './data/seed';
 import { AdminView } from './components/AdminView';
@@ -84,6 +84,11 @@ export default function App() {
   const [preselectedRouteId, setPreselectedRouteId] = useState<string | null>(null);
   const [detailWalkId, setDetailWalkId] = useState<string | null>(null);
   const [editorRouteToLoad, setEditorRouteToLoad] = useState<{ route: GpxRoute; nonce: number } | null>(null);
+  const pendingWalkIdRef = useRef<string | null>(
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('walk')?.trim() || null
+      : null
+  );
 
   const isAdmin = Boolean(adminToken);
   const activeToken = adminToken ?? memberToken;
@@ -178,6 +183,17 @@ export default function App() {
     void fetchBootstrap();
   }, [fetchBootstrap]);
 
+  useEffect(() => {
+    if (loading || !pendingWalkIdRef.current) return;
+    const targetId = pendingWalkIdRef.current;
+    pendingWalkIdRef.current = null;
+    const match = walks.find((w) => w.id === targetId);
+    if (match) {
+      setActiveTab('walks');
+      setDetailWalkId(match.id);
+    }
+  }, [loading, walks]);
+
   const handleToggleInterest = useCallback(
     async (walkId: string) => {
       if (!requireSignedIn('Sign in with your member email and ID to mark interest in a walk.')) {
@@ -185,8 +201,20 @@ export default function App() {
       }
       setServerError(null);
       try {
-        const updated = await api.toggleInterest(walkId, walkerName, activeToken);
+        const res = await api.toggleInterest(walkId, walkerName, activeToken);
+        const { emailNotification, ...updated } = res;
         setWalks((prev) => prev.map((w) => (w.id === walkId ? updated : w)));
+        if (emailNotification && emailNotification.requested && emailNotification.message) {
+          const mailto =
+            emailNotification.mailtoHref && emailNotification.mailtoHref.startsWith('mailto:')
+              ? emailNotification.mailtoHref
+              : undefined;
+          setStatusFeedback({
+            message: emailNotification.message,
+            mailtoHref: mailto,
+            isError: false,
+          });
+        }
       } catch (err) {
         setServerError(err instanceof Error ? err.message : 'Could not update interest on server.');
       }
@@ -1057,7 +1085,14 @@ export default function App() {
         unit={unitSystem}
         canManage={detailWalk ? canManageWalk(detailWalk) : false}
         isAdmin={isAdmin}
-        onClose={() => setDetailWalkId(null)}
+        onClose={() => {
+          setDetailWalkId(null);
+          if (typeof window !== 'undefined' && window.location.search.includes('walk=')) {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('walk');
+            window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+          }
+        }}
         onOpenSignIn={(reason) => openSignIn(reason)}
         onToggleInterest={(id) => void handleToggleInterest(id)}
         onEdit={(walk) => {

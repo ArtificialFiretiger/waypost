@@ -243,7 +243,7 @@ export function parseGpxString(xmlString: string, fallbackName = 'Uploaded Route
   for (const node of wptNodes.slice(0, 40)) {
     const coord = parseCoordinateNode(node);
     if (!coord) continue;
-    const wpName = getTagText(node, 'name') || 'Waypoint';
+    const wpName = getTagText(node, 'name') || String(waypoints.length + 1);
     const wpDesc = getTagText(node, 'desc') || undefined;
     waypoints.push({
       lat: Math.round(coord.lat * 1e6) / 1e6,

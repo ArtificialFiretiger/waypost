@@ -101,14 +101,50 @@ function createBadgeElement(label: string, bgClass: string): HTMLDivElement {
   return wrap;
 }
 
-function createWaypointElement(name: string): HTMLDivElement {
+const TRAIL_COLOR = '#7E22CE';
+const SECONDARY_TRAIL_COLOR = '#9333EA';
+
+function cleanWaypointLabel(name: string | undefined): string {
+  if (!name) return '';
+  return name
+    .replace(/\bwaypoints?\b/gi, '')
+    .replace(/^[\s:–—-]+|[\s:–—-]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function getWaypointDisplay(name: string | undefined, index: number): {
+  circleText: string;
+  extraLabel: string;
+  titleText: string;
+} {
+  const cleaned = cleanWaypointLabel(name);
+  const isNumeric = /^\d+$/.test(cleaned);
+  const circleText = isNumeric ? cleaned : String(index + 1);
+  const extraLabel = cleaned && !isNumeric ? cleaned : '';
+  const titleText = extraLabel || circleText;
+  return { circleText, extraLabel, titleText };
+}
+
+function createWaypointElement(name: string | undefined, index: number): HTMLDivElement {
+  const { circleText, extraLabel } = getWaypointDisplay(name, index);
   const wrap = document.createElement('div');
-  wrap.className =
-    'pointer-events-none inline-flex -translate-x-1/2 -translate-y-1/2 items-center rounded-md border border-white bg-[#B4691E] px-1.5 py-0.5 text-[10px] font-medium text-white shadow-sm whitespace-nowrap';
-  const span = document.createElement('span');
-  span.className = 'max-w-[100px] truncate';
-  span.textContent = name;
-  wrap.appendChild(span);
+  wrap.className = 'pointer-events-none relative h-6 w-6 -translate-x-1/2 -translate-y-1/2';
+
+  const circle = document.createElement('div');
+  circle.className =
+    'flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-black text-[11px] font-semibold text-white shadow-md';
+  circle.textContent = circleText;
+  wrap.appendChild(circle);
+
+  if (extraLabel) {
+    const label = document.createElement('span');
+    label.className =
+      'pointer-events-none absolute top-1/2 left-7 -translate-y-1/2 max-w-[120px] truncate rounded-md border border-white bg-black/90 px-1.5 py-0.5 text-[10px] font-medium text-white shadow-sm whitespace-nowrap';
+    label.textContent = extraLabel;
+    wrap.appendChild(label);
+  }
+
   return wrap;
 }
 
@@ -117,24 +153,21 @@ function createEditorWaypointElement(
   name: string | undefined,
   isSelected: boolean
 ): HTMLDivElement {
+  const { extraLabel } = getWaypointDisplay(name, index);
   const wrap = document.createElement('div');
   wrap.className = 'relative h-7 w-7 cursor-grab active:cursor-grabbing';
 
   const badge = document.createElement('div');
-  const bg = isSelected
-    ? 'bg-[#B4691E] ring-4 ring-[#B4691E]/25 scale-110'
-    : index === 0
-      ? 'bg-[#1F5A3F]'
-      : 'bg-[#2C3E35]';
-  badge.className = `flex h-7 w-7 items-center justify-center rounded-full border-2 border-white text-[11px] font-semibold text-white shadow-md transition-transform ${bg}`;
+  const selectedClass = isSelected ? 'ring-4 ring-black/25 scale-110' : '';
+  badge.className = `flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-black text-[11px] font-semibold text-white shadow-md transition-transform ${selectedClass}`;
   badge.textContent = String(index + 1);
   wrap.appendChild(badge);
 
-  if (name && name.trim()) {
+  if (extraLabel) {
     const label = document.createElement('span');
     label.className =
-      'pointer-events-none absolute top-1/2 left-8 -translate-y-1/2 max-w-[120px] truncate rounded-md border border-[#DCE1DA] bg-white/95 px-1.5 py-0.5 text-[11px] font-medium text-[#17201B] shadow-xs';
-    label.textContent = name.trim();
+      'pointer-events-none absolute top-1/2 left-8 -translate-y-1/2 max-w-[120px] truncate rounded-md border border-white bg-black/90 px-1.5 py-0.5 text-[11px] font-medium text-white shadow-sm whitespace-nowrap';
+    label.textContent = extraLabel;
     wrap.appendChild(label);
   }
 
@@ -499,7 +532,7 @@ export function RouteMap({
       if (route.points.length < 2) continue;
       const latlngs = route.points.map((p) => [p.lat, p.lng] as [number, number]);
       const poly = L.polyline(latlngs, {
-        color: '#4A6656',
+        color: SECONDARY_TRAIL_COLOR,
         opacity: 0.45,
         weight: 3,
         interactive: Boolean(onSelectRouteRef.current),
@@ -525,13 +558,13 @@ export function RouteMap({
 
     L.polyline(latlngs, {
       color: '#FFFFFF',
-      opacity: 0.92,
+      opacity: 0.94,
       weight: 7,
       interactive: false,
     }).addTo(group);
 
     L.polyline(latlngs, {
-      color: '#1F5A3F',
+      color: TRAIL_COLOR,
       opacity: 0.96,
       weight: 4,
       interactive: false,
@@ -605,19 +638,20 @@ export function RouteMap({
       }).addTo(group);
     }
 
-    for (const wp of activeWaypoints) {
+    activeWaypoints.forEach((wp, idx) => {
+      const { titleText } = getWaypointDisplay(wp.name, idx);
       L.marker([wp.lat, wp.lng], {
         icon: L.divIcon({
           className: 'bg-transparent border-0',
-          html: createWaypointElement(wp.name),
+          html: createWaypointElement(wp.name, idx),
           iconSize: [0, 0],
           iconAnchor: [0, 0],
         }),
         interactive: false,
-        title: wp.ele !== undefined ? `${wp.name} (${formatElevation(wp.ele, unit)})` : wp.name,
+        title: wp.ele !== undefined ? `${titleText} (${formatElevation(wp.ele, unit)})` : titleText,
         zIndexOffset: 300,
       }).addTo(group);
-    }
+    });
 
     if (pickedLocation) {
       L.marker([pickedLocation.lat, pickedLocation.lng], {
@@ -649,13 +683,13 @@ export function RouteMap({
       const latlngs = lineSource.map((p) => [p.lat, p.lng] as [number, number]);
       L.polyline(latlngs, {
         color: '#FFFFFF',
-        opacity: 0.92,
+        opacity: 0.94,
         weight: 7,
         interactive: false,
       }).addTo(group);
 
       L.polyline(latlngs, {
-        color: '#1F5A3F',
+        color: TRAIL_COLOR,
         opacity: 0.96,
         weight: 4,
         interactive: false,
@@ -669,14 +703,14 @@ export function RouteMap({
         const returnLeg = returnSource.map((p) => [p.lat, p.lng] as [number, number]);
         L.polyline(returnLeg, {
           color: '#FFFFFF',
-          opacity: 0.85,
+          opacity: 0.88,
           weight: 6,
           dashArray: '7 6',
           interactive: false,
         }).addTo(group);
         L.polyline(returnLeg, {
-          color: '#1F5A3F',
-          opacity: 0.9,
+          color: TRAIL_COLOR,
+          opacity: 0.92,
           weight: 3.5,
           dashArray: '7 6',
           interactive: false,
@@ -693,10 +727,11 @@ export function RouteMap({
         iconAnchor: [14, 14],
       });
 
+      const { titleText } = getWaypointDisplay(pt.name, idx);
       const marker = L.marker([pt.lat, pt.lng], {
         icon,
         draggable: true,
-        title: pt.name?.trim() || `Waypoint ${idx + 1}`,
+        title: titleText,
         zIndexOffset: isSelected ? 700 : 620,
       });
 
@@ -807,7 +842,7 @@ export function RouteMap({
           <Layers className="h-3.5 w-3.5 text-[#1F5A3F]" />
           <span>
             {editorActive
-              ? 'Click map to add waypoint · Drag numbered pins to adjust'
+              ? 'Click map to add a point · Drag numbered circles to adjust'
               : 'Click anywhere on the map to move the start pin'}
           </span>
         </div>

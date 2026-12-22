@@ -1152,6 +1152,174 @@ async function dispatchNodeSmtpEmails(
   return { sentCount, error: lastErr };
 }
 
+function sanitizeBasePathNode(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '/') return '';
+  if (!/^\/[a-zA-Z0-9._/-]*$/.test(trimmed)) return '';
+  if (trimmed.includes('..') || trimmed.includes('//')) return '';
+  return trimmed.replace(/\/+$/, '');
+}
+
+function buildSafeWalkUrlNode(req: Request, walkId: string, rawBasePath?: unknown): string {
+  const safeBasePath = sanitizeBasePathNode(rawBasePath);
+  const envAppUrl = (process.env.APP_URL ?? '').trim();
+  if (envAppUrl && envAppUrl !== 'MY_APP_URL') {
+    try {
+      const parsed = new URL(envAppUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        const envPath = parsed.pathname && parsed.pathname !== '/' ? sanitizeBasePathNode(parsed.pathname) : '';
+        const finalPath = safeBasePath || envPath;
+        return `${parsed.origin}${finalPath}/?walk=${encodeURIComponent(walkId)}`;
+      }
+    } catch {
+      // Fall back to request host
+    }
+  }
+
+  const forwardedHost = stripHeaderBreaks(String(req.headers['x-forwarded-host'] ?? '')).split(',')[0]?.trim() ?? '';
+  const rawHost = forwardedHost || stripHeaderBreaks(String(req.headers.host ?? '')).trim();
+  const safeHost = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost)
+    ? rawHost
+    : 'artificialfiretiger.com';
+  const fwdProto = stripHeaderBreaks(String(req.headers['x-forwarded-proto'] ?? '')).split(',')[0]?.trim().toLowerCase();
+  const isLocal = /^localhost(?::\d+)?$|^127\.0\.0\.1(?::\d+)?$/i.test(safeHost);
+  const proto = fwdProto === 'http' || fwdProto === 'https'
+    ? fwdProto
+    : req.secure
+      ? 'https'
+      : isLocal
+        ? 'http'
+        : 'https';
+  return `${proto}://${safeHost}${safeBasePath}/?walk=${encodeURIComponent(walkId)}`;
+}
+
+function formatEmailDurationNode(minutes: number): string {
+  const total = Math.max(0, Math.round(minutes || 0));
+  const hrs = Math.floor(total / 60);
+  const mins = total % 60;
+  if (hrs === 0) return `${mins} min`;
+  return mins === 0 ? `${hrs} hr` : `${hrs} hr ${mins} min`;
+}
+
+async function sendInterestConfirmationEmailNode(
+  req: Request,
+  walk: Walk,
+  actor: SessionInfo,
+  memberName: string,
+  rawBasePath?: unknown
+): Promise<{
+  requested: true;
+  recipientCount: number;
+  sentCount: number;
+  skippedNames: string[];
+  method: 'smtp' | 'none' | 'unavailable';
+  message: string;
+  mailtoHref?: string;
+}> {
+  const members = readJsonFile<Member[]>('members.json', []);
+  let recipientEmail = '';
+  const targetName = memberName.trim().toLowerCase();
+  for (const m of members) {
+    const safeEmail = sanitizeMailAddressNode(m.email);
+    if (!safeEmail) continue;
+    if (actor.role === 'member' && actor.memberId && m.id === actor.memberId) {
+      recipientEmail = safeEmail;
+      break;
+    }
+    if (m.name.trim().toLowerCase() === targetName) {
+      recipientEmail = safeEmail;
+      if (actor.role !== 'member') break;
+    }
+  }
+
+  if (!recipientEmail) {
+    return {
+      requested: true,
+      recipientCount: 0,
+      sentCount: 0,
+      skippedNames: [memberName],
+      method: 'none',
+      message: 'Marked as interested. No matching member email address was found for confirmation.',
+    };
+  }
+
+  const walkUrl = buildSafeWalkUrlNode(req, walk.id, rawBasePath);
+  const statusLabel = walk.status === 'cancelled' ? 'CANCELLED' : 'SCHEDULED';
+  const subject = stripHeaderBreaks(`Waypost walk details: ${walk.title}`);
+  const coordsText = `${walk.coordinates.lat.toFixed(5)}, ${walk.coordinates.lng.toFixed(5)}`;
+  const osmUrl = `https://www.openstreetmap.org/?mlat=${walk.coordinates.lat.toFixed(6)}&mlon=${walk.coordinates.lng.toFixed(6)}#map=14/${walk.coordinates.lat.toFixed(5)}/${walk.coordinates.lng.toFixed(5)}`;
+
+  const lines = [
+    `Hi ${memberName},`,
+    ``,
+    `You are marked as interested in the walk "${walk.title}".`,
+    ``,
+    `View this walk: ${walkUrl}`,
+    ``,
+    `Walk details:`,
+    `- Status: ${statusLabel}${walk.statusNote ? ` (${walk.statusNote})` : ''}`,
+    `- Date: ${walk.date} at ${walk.time}`,
+    `- Leader: ${walk.leader}`,
+    `- Meeting point: ${walk.locationName}${walk.meetingPoint ? ` — ${walk.meetingPoint}` : ''}`,
+    `- Coordinates: ${coordsText}`,
+    `- Map pin: ${osmUrl}`,
+    `- Distance: ${walk.distanceKm.toFixed(1)} km`,
+    `- Elevation gain: +${Math.round(walk.elevationGainM)} m`,
+    `- Est. duration: ${formatEmailDurationNode(walk.estimatedMinutes)}`,
+    `- Difficulty: ${walk.difficulty}`,
+    ...(walk.description ? [``, `Notes:`, walk.description] : []),
+    ``,
+    `— Waypost Walking Group`,
+  ];
+  const bodyText = lines.join('\n');
+
+  const effective = getEffectiveMailConfigNode();
+  if (effective.mode === 'smtp') {
+    const dispatch = await dispatchNodeSmtpEmails(effective.smtp, [recipientEmail], subject, bodyText);
+    if (dispatch.sentCount > 0) {
+      return {
+        requested: true,
+        recipientCount: 1,
+        sentCount: 1,
+        skippedNames: [],
+        method: 'smtp',
+        message: `Marked as interested. Walk details email sent to ${recipientEmail}.`,
+      };
+    }
+    return {
+      requested: true,
+      recipientCount: 1,
+      sentCount: 0,
+      skippedNames: [],
+      method: 'unavailable',
+      message: `Marked as interested, but the server could not send email (${dispatch.error || 'SMTP error'}).`,
+      ...(actor.role === 'admin'
+        ? {
+            mailtoHref: `mailto:${encodeURIComponent(recipientEmail)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(bodyText)}`,
+          }
+        : {}),
+    };
+  }
+
+  return {
+    requested: true,
+    recipientCount: 1,
+    sentCount: 0,
+    skippedNames: [],
+    method: 'unavailable',
+    message:
+      actor.role === 'admin'
+        ? 'Marked as interested. Preview server cannot send local mail directly — configure SMTP in Admin -> Email delivery, or open a draft in your email app.'
+        : 'Marked as interested. Confirmation email is sent on the deployed server once Email delivery is configured.',
+    ...(actor.role === 'admin'
+      ? {
+          mailtoHref: `mailto:${encodeURIComponent(recipientEmail)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(bodyText)}`,
+        }
+      : {}),
+  };
+}
+
 // --- Input sanitization & validators ---
 
 function cleanString(value: unknown, maxLen: number): string {
@@ -2305,14 +2473,15 @@ async function startServer() {
       return;
     }
     const id = req.params.id;
-    const requestedName = cleanString((req.body as Record<string, unknown>)?.memberName, 80);
+    const reqBody = (req.body ?? {}) as Record<string, unknown>;
+    const requestedName = cleanString(reqBody.memberName, 80);
     const memberName =
       actor.role === 'admin' ? requestedName || 'Admin' : (actor.memberName ?? '').trim();
     if (!ID_RE.test(id) || !memberName) {
       res.status(400).json({ error: 'Walk ID and member name are required.' });
       return;
     }
-    const updated = await withWriteLock(() => {
+    const outcome = await withWriteLock((): { walk: Walk; added: boolean } | null => {
       const walks = readJsonFile<Walk[]>('walks.json', []);
       const target = walks.find((w) => w.id === id);
       if (!target) return null;
@@ -2321,13 +2490,19 @@ async function startServer() {
         ? target.interestedMembers.filter((m) => m !== memberName)
         : [...target.interestedMembers, memberName];
       writeJsonAtomic('walks.json', walks);
-      return normalizeWalk(target);
+      return { walk: normalizeWalk(target), added: !already };
     });
-    if (!updated) {
+    if (!outcome) {
       res.status(404).json({ error: 'Walk not found.' });
       return;
     }
-    res.json(updated);
+    const emailNotification = outcome.added
+      ? await sendInterestConfirmationEmailNode(req, outcome.walk, actor, memberName, reqBody.basePath)
+      : null;
+    res.json({
+      ...outcome.walk,
+      ...(emailNotification ? { emailNotification } : {}),
+    });
   });
 
   app.post('/api/walks/:id/comments', async (req, res) => {

@@ -1,5 +1,6 @@
 import type {
   AuthSession,
+  EmailNotificationResult,
   GpxImportRef,
   GpxRoute,
   GpxSearchResponse,
@@ -172,11 +173,11 @@ export const api = {
     ),
 
   toggleInterest: (walkId: string, memberName: string, token?: string | null) =>
-    requestJson<Walk>(
+    requestJson<Walk & { emailNotification?: EmailNotificationResult | null }>(
       `/api/walks/${encodeURIComponent(walkId)}/interest`,
       {
         method: 'POST',
-        body: JSON.stringify({ memberName }),
+        body: JSON.stringify({ memberName, basePath: getAppBasePath() }),
       },
       token
     ),
