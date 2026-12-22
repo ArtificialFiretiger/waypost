@@ -760,8 +760,13 @@ function sanitizeRoute(array $body): ?array
     ];
 
     $uploadedById = cleanStr($body['uploadedById'] ?? '', 48);
-    if ($uploadedById !== '' && preg_match(ID_REGEX, $uploadedById)) {
+    if ($uploadedById !== '' && validId($uploadedById)) {
         $route['uploadedById'] = $uploadedById;
+    }
+
+    $coverImage = cleanStr($body['coverImage'] ?? '', 200);
+    if ($coverImage !== '' && preg_match('#^/src/assets/images/[a-zA-Z0-9._-]+$#', $coverImage) && !str_contains($coverImage, '..')) {
+        $route['coverImage'] = $coverImage;
     }
 
     if (!empty($body['isSample'])) {
@@ -1531,13 +1536,15 @@ function getHikingRepublicListPhp(): array
 // Route resolution works in subdirectories (e.g. /waypost/api/walks),
 // PATH_INFO (/php/api.php/api/walks), or query param (?route=/api/walks).
 $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
-$rawRoute = $_GET['route'] ?? ($_SERVER['PATH_INFO'] ?? parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH));
+$rawRoute = (isset($_GET['route']) && is_string($_GET['route']) && trim($_GET['route']) !== '')
+    ? $_GET['route']
+    : ($_SERVER['PATH_INFO'] ?? parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH));
 $route = (string) $rawRoute;
 $apiPos = strpos($route, '/api/');
 if ($apiPos !== false) {
     $route = substr($route, $apiPos);
 }
-$route = '/' . ltrim($route, '/');
+$route = '/' . trim($route, '/');
 
 if ($method === 'GET' && $route === '/api/bootstrap') {
     $walks = array_map('normalizeWalk', readJson($dataDir, 'walks.json', []));
@@ -1904,7 +1911,7 @@ if ($method === 'GET' && $route === '/api/routes') {
 }
 
 if ($method === 'POST' && $route === '/api/routes') {
-    $actor = resolveSession($dataDir);
+    $actor = getSession($dataDir);
     $sanitized = sanitizeRoute(readBody());
     if ($sanitized === null) {
         respond(400, ['error' => 'Invalid GPX route payload. Need a name and at least two valid track points.']);
@@ -2242,7 +2249,7 @@ if ($method === 'GET' && $route === '/api/places/reverse') {
 }
 
 if ($method === 'POST' && $route === '/api/routes/snap') {
-    $body = readJsonBody();
+    $body = readBody();
     $profile = is_string($body['profile'] ?? null) ? $body['profile'] : 'trail';
     if (!in_array($profile, ['trail', 'cycle', 'road'], true)) {
         respond(400, ['error' => 'Profile must be trail, cycle, or road.']);
