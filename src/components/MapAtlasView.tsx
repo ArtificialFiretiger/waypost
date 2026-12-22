@@ -16,6 +16,7 @@ import {
   Pencil,
   RotateCcw,
   Route as RouteIcon,
+  Save,
   Spline,
   Trash2,
   Undo2,
@@ -54,9 +55,12 @@ interface MapAtlasViewProps {
   walkerName: string;
   authToken?: string | null;
   unit: 'km' | 'mi';
+  canManageRoute?: (route: GpxRoute) => boolean;
+  initialEditRoute?: { route: GpxRoute; nonce: number } | null;
   onOpenWalk: (walk: Walk) => void;
   onToggleInterest: (walkId: string) => void;
   onSaveRoute?: (route: GpxRoute) => Promise<GpxRoute | null> | void;
+  onUpdateRoute?: (route: GpxRoute) => Promise<GpxRoute | null> | void;
   onCreateWalkFromRoute?: (route: GpxRoute) => Promise<void> | void;
 }
 
@@ -119,7 +123,7 @@ function sampleRouteIntoDraftWaypoints(route: GpxRoute): DraftWaypoint[] {
   const waypoints = route.waypoints ?? [];
   const points = route.points ?? [];
 
-  if (waypoints.length >= 2 && points.length <= waypoints.length + 2) {
+  if (waypoints.length >= 2) {
     return waypoints.map((wp, idx) => ({
       id: makeWaypointId(),
       lat: wp.lat,
@@ -154,6 +158,82 @@ function sampleRouteIntoDraftWaypoints(route: GpxRoute): DraftWaypoint[] {
   });
 }
 
+function buildPreservedLegRoutes(
+  loaded: DraftWaypoint[],
+  trackPoints: GpxPoint[],
+  isLoop: boolean
+): Record<string, SnappedLeg> {
+  const out: Record<string, SnappedLeg> = {};
+  if (loaded.length < 2 || trackPoints.length < 2) return out;
+
+  // Map each loaded waypoint monotonically to the closest index in trackPoints
+  const indices: number[] = [];
+  let searchStart = 0;
+  for (let wi = 0; wi < loaded.length; wi++) {
+    const wp = loaded[wi];
+    let bestIdx = searchStart;
+    let bestDist = Infinity;
+    for (let pi = searchStart; pi < trackPoints.length; pi++) {
+      const d = haversineKm(wp.lat, wp.lng, trackPoints[pi].lat, trackPoints[pi].lng);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = pi;
+      }
+    }
+    indices.push(bestIdx);
+    searchStart = bestIdx;
+  }
+
+  for (let i = 0; i < loaded.length - 1; i++) {
+    const a = loaded[i];
+    const b = loaded[i + 1];
+    const iStart = indices[i];
+    const iEnd = indices[i + 1];
+    if (iEnd > iStart) {
+      const slice = trackPoints.slice(iStart, iEnd + 1).map((pt) => ({
+        lat: pt.lat,
+        lng: pt.lng,
+        ...(pt.ele !== undefined ? { ele: pt.ele } : {}),
+      }));
+      if (slice.length >= 2) {
+        out[makeLegKey(a.id, b.id)] = {
+          profile: slice.length > 2 ? 'trail' : 'straight',
+          fromLat: a.lat,
+          fromLng: a.lng,
+          toLat: b.lat,
+          toLng: b.lng,
+          points: slice,
+        };
+      }
+    }
+  }
+
+  if (isLoop) {
+    const lastWp = loaded[loaded.length - 1];
+    const firstWp = loaded[0];
+    const lastIdx = indices[indices.length - 1];
+    if (lastIdx < trackPoints.length - 1) {
+      const slice = trackPoints.slice(lastIdx).map((pt) => ({
+        lat: pt.lat,
+        lng: pt.lng,
+        ...(pt.ele !== undefined ? { ele: pt.ele } : {}),
+      }));
+      if (slice.length >= 2) {
+        out[makeLegKey(lastWp.id, firstWp.id)] = {
+          profile: slice.length > 2 ? 'trail' : 'straight',
+          fromLat: lastWp.lat,
+          fromLng: lastWp.lng,
+          toLat: firstWp.lat,
+          toLng: firstWp.lng,
+          points: slice,
+        };
+      }
+    }
+  }
+
+  return out;
+}
+
 function profileBadgeLabel(profile: RouteSnapProfile): string {
   switch (profile) {
     case 'trail':
@@ -186,9 +266,12 @@ export function MapAtlasView({
   walkerName,
   authToken = null,
   unit,
+  canManageRoute,
+  initialEditRoute = null,
   onOpenWalk,
   onToggleInterest,
   onSaveRoute,
+  onUpdateRoute,
   onCreateWalkFromRoute,
 }: MapAtlasViewProps) {
   const [layerMode, setLayerMode] = useState<'walks' | 'routes' | 'editor'>('walks');
@@ -197,6 +280,7 @@ export function MapAtlasView({
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   // GPX Editor state
+  const [editingRoute, setEditingRoute] = useState<GpxRoute | null>(null);
   const [draftPoints, setDraftPoints] = useState<DraftWaypoint[]>([]);
   const [legRoutes, setLegRoutes] = useState<Record<string, SnappedLeg>>({});
   const [undoStack, setUndoStack] = useState<EditorUndoSnapshot[]>([]);
@@ -214,6 +298,7 @@ export function MapAtlasView({
   const [fitSequence, setFitSequence] = useState(0);
   const [locating, setLocating] = useState(false);
   const [savingRoute, setSavingRoute] = useState(false);
+  const [overwritingRoute, setOverwritingRoute] = useState(false);
   const [creatingWalk, setCreatingWalk] = useState(false);
   const [editorNotice, setEditorNotice] = useState<string | null>(null);
   const [editorError, setEditorError] = useState<string | null>(null);
@@ -225,6 +310,7 @@ export function MapAtlasView({
   const closeLoopRef = useRef(closeLoop);
   closeLoopRef.current = closeLoop;
   const mountedRef = useRef(true);
+  const lastEditNonceRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -612,28 +698,75 @@ export function MapAtlasView({
     }
   };
 
-  const handleLoadRouteIntoEditor = (route: GpxRoute) => {
-    const loaded = sampleRouteIntoDraftWaypoints(route);
-    setDraftPoints(loaded);
+  const handleStartNewDraft = () => {
+    setEditingRoute(null);
+    setDraftPoints([]);
     setLegRoutes({});
     setUndoStack([]);
-    setSelectedEditorIndex(loaded.length > 0 ? 0 : null);
-    setDraftName(`${route.name} (Edited)`);
-    setDraftRegion(route.region || '');
-    setDraftDifficulty(route.difficulty);
-    setDraftNotes(route.description || '');
-    setCloseLoop(Boolean(route.isLoop));
-    setEditorNotice(`Loaded ${loaded.length} waypoints from "${route.name}".`);
+    setSelectedEditorIndex(null);
+    setDraftName('');
+    setDraftRegion('');
+    setDraftDifficulty('Auto');
+    setDraftNotes('');
+    setCloseLoop(false);
+    setEditorNotice(null);
     setEditorError(null);
-    setHoveredIdx(null);
-    setLayerMode('editor');
-    setFitSequence((n) => n + 1);
-
-    if (snapProfile !== 'straight' && loaded.length >= 2) {
-      const pairs = collectAllPairs(loaded, Boolean(route.isLoop));
-      void snapMultipleLegs(pairs, snapProfile);
-    }
   };
+
+  const handleLoadRouteIntoEditor = useCallback(
+    (route: GpxRoute) => {
+      const loaded = sampleRouteIntoDraftWaypoints(route);
+      const preservedLegs = buildPreservedLegRoutes(
+        loaded,
+        route.points ?? [],
+        Boolean(route.isLoop)
+      );
+      setEditingRoute(route);
+      setDraftPoints(loaded);
+      setLegRoutes(preservedLegs);
+      setUndoStack([]);
+      setSelectedEditorIndex(loaded.length > 0 ? 0 : null);
+      setDraftName(route.name);
+      setDraftRegion(route.region || '');
+      setDraftDifficulty(route.difficulty);
+      setDraftNotes(route.description || '');
+      setCloseLoop(Boolean(route.isLoop));
+      setEditorNotice(`Loaded ${loaded.length} waypoints from "${route.name}".`);
+      setEditorError(null);
+      setHoveredIdx(null);
+      setLayerMode('editor');
+      setFitSequence((n) => n + 1);
+
+      if (snapProfile !== 'straight' && loaded.length >= 2) {
+        const missingPairs: Array<{ from: DraftWaypoint; to: DraftWaypoint }> = [];
+        for (let i = 0; i < loaded.length - 1; i++) {
+          const a = loaded[i];
+          const b = loaded[i + 1];
+          if (!legMatchesEndpoints(preservedLegs[makeLegKey(a.id, b.id)], a, b)) {
+            missingPairs.push({ from: a, to: b });
+          }
+        }
+        if (route.isLoop) {
+          const last = loaded[loaded.length - 1];
+          const first = loaded[0];
+          if (!legMatchesEndpoints(preservedLegs[makeLegKey(last.id, first.id)], last, first)) {
+            missingPairs.push({ from: last, to: first });
+          }
+        }
+        if (missingPairs.length > 0) {
+          void snapMultipleLegs(missingPairs, snapProfile);
+        }
+      }
+    },
+    [snapMultipleLegs, snapProfile]
+  );
+
+  useEffect(() => {
+    if (!initialEditRoute) return;
+    if (lastEditNonceRef.current === initialEditRoute.nonce) return;
+    lastEditNonceRef.current = initialEditRoute.nonce;
+    handleLoadRouteIntoEditor(initialEditRoute.route);
+  }, [initialEditRoute, handleLoadRouteIntoEditor]);
 
   const handleLocateMe = () => {
     if (!navigator.geolocation) {
@@ -826,7 +959,12 @@ export function MapAtlasView({
       const saved = await onSaveRoute(route);
       if (saved) {
         setSelectedRouteId(saved.id);
-        setEditorNotice(`Saved "${saved.name}" to the GPX routes library.`);
+        setEditingRoute(saved);
+        setEditorNotice(
+          editingRoute
+            ? `Saved as new route "${saved.name}".`
+            : `Saved "${saved.name}" to the GPX routes library.`
+        );
       } else {
         setEditorError('Could not save GPX route. Check your connection and try again.');
       }
@@ -834,6 +972,41 @@ export function MapAtlasView({
       setEditorError(err instanceof Error ? err.message : 'Could not save GPX route.');
     } finally {
       setSavingRoute(false);
+    }
+  };
+
+  const handleSaveOverRoute = async () => {
+    if (!editingRoute) return;
+    const draft = buildDraftRoute();
+    if (!draft) {
+      setEditorError('Add at least 2 waypoints on the map before saving.');
+      return;
+    }
+    if (!onUpdateRoute) return;
+    setOverwritingRoute(true);
+    setEditorError(null);
+    setEditorNotice(null);
+    try {
+      const payload: GpxRoute = {
+        ...draft,
+        id: editingRoute.id,
+        uploadedBy: editingRoute.uploadedBy,
+        ...(editingRoute.uploadedById ? { uploadedById: editingRoute.uploadedById } : {}),
+        uploadedAt: editingRoute.uploadedAt,
+        coverImage: editingRoute.coverImage || draft.coverImage,
+      };
+      const saved = await onUpdateRoute(payload);
+      if (saved) {
+        setSelectedRouteId(saved.id);
+        setEditingRoute(saved);
+        setEditorNotice(`Saved changes over "${saved.name}".`);
+      } else {
+        setEditorError('Could not overwrite this GPX route.');
+      }
+    } catch (err) {
+      setEditorError(err instanceof Error ? err.message : 'Could not overwrite this GPX route.');
+    } finally {
+      setOverwritingRoute(false);
     }
   };
 
@@ -855,6 +1028,12 @@ export function MapAtlasView({
       setCreatingWalk(false);
     }
   };
+
+  const canOverwriteEditingRoute = Boolean(
+    editingRoute &&
+      onUpdateRoute &&
+      (canManageRoute ? canManageRoute(editingRoute) : true)
+  );
 
   return (
     <main className="flex flex-col lg:h-[calc(100vh-65px)] lg:flex-row">
@@ -911,6 +1090,21 @@ export function MapAtlasView({
         {layerMode === 'editor' ? (
           <div className="flex min-h-0 flex-1 flex-col">
             <div className="max-h-[460px] flex-1 space-y-4 overflow-y-auto px-4 py-3.5 lg:max-h-none">
+              {editingRoute && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-[#C6DEC9] bg-[#EEF6F0] px-3 py-2 text-xs text-[#1F5A3F]">
+                  <span className="min-w-0 truncate font-medium">
+                    Editing: {editingRoute.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleStartNewDraft}
+                    className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[#1F5A3F] underline hover:text-[#174631] whitespace-nowrap shrink-0"
+                  >
+                    New blank
+                  </button>
+                </div>
+              )}
+
               {/* Path Routing Mode selector */}
               <div>
                 <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -1326,24 +1520,53 @@ export function MapAtlasView({
                 </button>
                 <button
                   type="button"
-                  disabled={draftPoints.length < 2 || savingRoute || !onSaveRoute}
+                  disabled={draftPoints.length < 2 || savingRoute || overwritingRoute || !onSaveRoute}
                   onClick={() => void handleSaveDraftRoute()}
                   className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#1F5A3F]/30 bg-[#EEF5F0] px-3 py-2 text-xs font-medium text-[#1F5A3F] transition-colors hover:bg-[#E1EFE6] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
                 >
                   <BookmarkPlus className="h-3.5 w-3.5" />
-                  <span>{savingRoute ? 'Saving…' : 'Save to Routes'}</span>
+                  <span>
+                    {savingRoute
+                      ? 'Saving…'
+                      : editingRoute
+                        ? 'Save as NEW'
+                        : 'Save to Routes'}
+                  </span>
                 </button>
               </div>
 
-              <button
-                type="button"
-                disabled={draftPoints.length < 2 || creatingWalk || !onCreateWalkFromRoute}
-                onClick={() => void handleTurnIntoWalk()}
-                className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#1F5A3F] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-[#174631] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
-              >
-                <CalendarPlus className="h-3.5 w-3.5" />
-                <span>{creatingWalk ? 'Preparing walk…' : 'Turn into a walk'}</span>
-              </button>
+              {canOverwriteEditingRoute ? (
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={draftPoints.length < 2 || overwritingRoute || savingRoute}
+                    onClick={() => void handleSaveOverRoute()}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#1F5A3F] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-[#174631] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>{overwritingRoute ? 'Saving…' : 'Save Over'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={draftPoints.length < 2 || creatingWalk || !onCreateWalkFromRoute}
+                    onClick={() => void handleTurnIntoWalk()}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#1F5A3F] bg-white px-3 py-2 text-xs font-medium text-[#1F5A3F] transition-colors hover:bg-[#EEF5F0] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <CalendarPlus className="h-3.5 w-3.5" />
+                    <span>{creatingWalk ? 'Preparing…' : 'Turn into a walk'}</span>
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={draftPoints.length < 2 || creatingWalk || !onCreateWalkFromRoute}
+                  onClick={() => void handleTurnIntoWalk()}
+                  className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#1F5A3F] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-[#174631] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                >
+                  <CalendarPlus className="h-3.5 w-3.5" />
+                  <span>{creatingWalk ? 'Preparing walk…' : 'Turn into a walk'}</span>
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -1452,7 +1675,7 @@ export function MapAtlasView({
                         className="inline-flex items-center gap-1 rounded-md border border-[#D4DAD2] bg-white px-2 py-1 text-[11px] font-medium text-[#1F5A3F] transition-colors hover:bg-[#EEF5F0] whitespace-nowrap shrink-0"
                       >
                         <Pencil className="h-3 w-3" />
-                        <span>Edit waypoints</span>
+                        <span>{canManageRoute?.(route) ? 'Edit route' : 'Edit copy'}</span>
                       </button>
                     </div>
                   </div>

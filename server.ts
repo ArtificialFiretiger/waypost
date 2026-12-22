@@ -37,6 +37,7 @@ interface GpxRoute {
   description: string;
   difficulty: Difficulty;
   uploadedBy: string;
+  uploadedById?: string;
   uploadedAt: string;
   sourceFileName: string;
   points: GpxPoint[];
@@ -630,6 +631,15 @@ function canManageWalk(actor: SessionInfo, walk: Walk): boolean {
   );
 }
 
+function canManageRoute(actor: SessionInfo, route: GpxRoute): boolean {
+  if (actor.role === 'admin') return true;
+  if (actor.role !== 'member') return false;
+  if (route.uploadedById && actor.memberId && route.uploadedById === actor.memberId) return true;
+  const actorName = (actor.memberName ?? '').trim().toLowerCase();
+  if (!actorName) return false;
+  return route.uploadedBy.trim().toLowerCase() === actorName;
+}
+
 function normalizeWalk(walk: Walk): Walk {
   return {
     ...walk,
@@ -993,6 +1003,9 @@ function sanitizeRoutePayload(body: unknown): GpxRoute | null {
   const elevationGainM = Number.isFinite(rawEle) && rawEle >= 0 ? rawEle : 0;
   const elevationLossM = Math.max(0, Math.min(15000, Math.round(Number(obj.elevationLossM) || 0)));
 
+  const uploadedByIdRaw = cleanString(obj.uploadedById, 48);
+  const uploadedById = uploadedByIdRaw && ID_RE.test(uploadedByIdRaw) ? uploadedByIdRaw : undefined;
+
   return {
     id,
     name,
@@ -1000,6 +1013,7 @@ function sanitizeRoutePayload(body: unknown): GpxRoute | null {
     description: cleanString(obj.description, 800),
     difficulty: sanitizeDifficulty(obj.difficulty),
     uploadedBy: cleanString(obj.uploadedBy, 80) || 'Club Member',
+    ...(uploadedById ? { uploadedById } : {}),
     uploadedAt: cleanString(obj.uploadedAt, 40) || new Date().toISOString(),
     sourceFileName: cleanString(obj.sourceFileName, 120) || 'uploaded-route.gpx',
     points,
@@ -2107,10 +2121,15 @@ async function startServer() {
   });
 
   app.post('/api/routes', async (req, res) => {
+    const actor = getSessionFromReq(req);
     const route = sanitizeRoutePayload(req.body);
     if (!route) {
       res.status(400).json({ error: 'Invalid GPX route payload.' });
       return;
+    }
+    if (actor?.role === 'member' && actor.memberName && actor.memberId) {
+      route.uploadedBy = actor.memberName;
+      route.uploadedById = actor.memberId;
     }
     const saved = await withWriteLock(() => {
       const routes = readJsonFile<GpxRoute[]>('routes.json', []);
@@ -2119,6 +2138,54 @@ async function startServer() {
       return route;
     });
     res.status(201).json(saved);
+  });
+
+  app.put('/api/routes/:id', async (req, res) => {
+    const actor = getSessionFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Please sign in to edit this GPX route.' });
+      return;
+    }
+    const id = req.params.id;
+    if (!ID_RE.test(id)) {
+      res.status(400).json({ error: 'Invalid route ID.' });
+      return;
+    }
+    const candidate = sanitizeRoutePayload({ ...(req.body as Record<string, unknown>), id });
+    if (!candidate) {
+      res.status(400).json({ error: 'Invalid GPX route payload.' });
+      return;
+    }
+
+    const outcome = await withWriteLock((): { status: number; error?: string; route?: GpxRoute } => {
+      const routes = readJsonFile<GpxRoute[]>('routes.json', []);
+      const idx = routes.findIndex((r) => r.id === id);
+      if (idx === -1) return { status: 404, error: 'Route not found.' };
+      const existing = routes[idx];
+      if (!canManageRoute(actor, existing)) {
+        return {
+          status: 403,
+          error: 'Only the GPX route owner or an admin can edit and overwrite this route.',
+        };
+      }
+      const updated: GpxRoute = {
+        ...candidate,
+        id: existing.id,
+        uploadedBy: existing.uploadedBy,
+        ...(existing.uploadedById ? { uploadedById: existing.uploadedById } : {}),
+        uploadedAt: existing.uploadedAt,
+        ...(existing.coverImage && !candidate.coverImage ? { coverImage: existing.coverImage } : {}),
+      };
+      routes[idx] = updated;
+      writeJsonAtomic('routes.json', routes);
+      return { status: 200, route: updated };
+    });
+
+    if (outcome.error || !outcome.route) {
+      res.status(outcome.status).json({ error: outcome.error || 'Could not update GPX route.' });
+      return;
+    }
+    res.json(outcome.route);
   });
 
   app.delete('/api/routes/:id', async (req, res) => {

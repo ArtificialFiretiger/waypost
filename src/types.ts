@@ -36,6 +36,7 @@ export interface GpxRoute {
   description: string;
   difficulty: Difficulty;
   uploadedBy: string;
+  uploadedById?: string;
   uploadedAt: string; // ISO string
   sourceFileName: string;
   points: GpxPoint[];

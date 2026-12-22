@@ -254,6 +254,25 @@ function canManageWalk(array $actor, array $walk): bool
         || strtolower(trim((string) ($walk['leader'] ?? ''))) === $actorName;
 }
 
+function canManageRoute(array $actor, array $route): bool
+{
+    if (($actor['role'] ?? '') === 'admin') {
+        return true;
+    }
+    if (($actor['role'] ?? '') !== 'member') {
+        return false;
+    }
+    $actorId = (string) ($actor['memberId'] ?? '');
+    $actorName = strtolower(trim((string) ($actor['memberName'] ?? '')));
+    if ($actorId !== '' && isset($route['uploadedById']) && (string) $route['uploadedById'] === $actorId) {
+        return true;
+    }
+    if ($actorName === '') {
+        return false;
+    }
+    return strtolower(trim((string) ($route['uploadedBy'] ?? ''))) === $actorName;
+}
+
 function normalizeWalk(array $walk): array
 {
     $walk['status'] = (($walk['status'] ?? 'scheduled') === 'cancelled') ? 'cancelled' : 'scheduled';
@@ -739,6 +758,11 @@ function sanitizeRoute(array $body): ?array
             'west' => min($lngs),
         ],
     ];
+
+    $uploadedById = cleanStr($body['uploadedById'] ?? '', 48);
+    if ($uploadedById !== '' && preg_match(ID_REGEX, $uploadedById)) {
+        $route['uploadedById'] = $uploadedById;
+    }
 
     if (!empty($body['isSample'])) {
         $route['isSample'] = true;
@@ -1880,9 +1904,14 @@ if ($method === 'GET' && $route === '/api/routes') {
 }
 
 if ($method === 'POST' && $route === '/api/routes') {
+    $actor = resolveSession($dataDir);
     $sanitized = sanitizeRoute(readBody());
     if ($sanitized === null) {
         respond(400, ['error' => 'Invalid GPX route payload. Need a name and at least two valid track points.']);
+    }
+    if ($actor !== null && ($actor['role'] ?? '') === 'member' && !empty($actor['memberName']) && !empty($actor['memberId'])) {
+        $sanitized['uploadedBy'] = (string) $actor['memberName'];
+        $sanitized['uploadedById'] = (string) $actor['memberId'];
     }
 
     $routes = readJson($dataDir, 'routes.json', []);
@@ -1890,6 +1919,43 @@ if ($method === 'POST' && $route === '/api/routes') {
     array_unshift($next, $sanitized);
     writeJsonAtomic($dataDir, 'routes.json', $next);
     respond(201, $sanitized);
+}
+
+if ($method === 'PUT' && preg_match('#^/api/routes/([a-zA-Z0-9_-]{1,48})$#', $route, $m)) {
+    $actor = requireAnySession($dataDir);
+    $body = readBody();
+    $body['id'] = $m[1];
+    $candidate = sanitizeRoute($body);
+    if ($candidate === null) {
+        respond(400, ['error' => 'Invalid GPX route payload.']);
+    }
+
+    $routes = readJson($dataDir, 'routes.json', []);
+    $found = false;
+    foreach ($routes as $idx => $existing) {
+        if (($existing['id'] ?? '') !== $m[1]) {
+            continue;
+        }
+        $found = true;
+        if (!canManageRoute($actor, $existing)) {
+            respond(403, ['error' => 'Only the GPX route owner or an admin can edit and overwrite this route.']);
+        }
+        $candidate['id'] = (string) $existing['id'];
+        $candidate['uploadedBy'] = (string) ($existing['uploadedBy'] ?? $candidate['uploadedBy']);
+        if (!empty($existing['uploadedById'])) {
+            $candidate['uploadedById'] = (string) $existing['uploadedById'];
+        }
+        $candidate['uploadedAt'] = (string) ($existing['uploadedAt'] ?? $candidate['uploadedAt']);
+        if (!empty($existing['coverImage']) && empty($candidate['coverImage'])) {
+            $candidate['coverImage'] = (string) $existing['coverImage'];
+        }
+        $routes[$idx] = $candidate;
+        writeJsonAtomic($dataDir, 'routes.json', $routes);
+        respond(200, $candidate);
+    }
+    if (!$found) {
+        respond(404, ['error' => 'Route not found.']);
+    }
 }
 
 if ($method === 'DELETE' && preg_match('#^/api/routes/([a-zA-Z0-9_-]{1,48})$#', $route, $m)) {

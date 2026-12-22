@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { CalendarPlus, Download, Plus, Share2, Trash2, Upload } from 'lucide-react';
+import { CalendarPlus, Download, Pencil, Plus, Share2, Trash2, Upload } from 'lucide-react';
 import type { Difficulty, GpxRoute } from '../types';
 import {
   formatCoordinates,
@@ -18,7 +18,9 @@ interface RoutesViewProps {
   walkerName: string;
   unit: 'km' | 'mi';
   initialShowUpload?: boolean;
+  canManageRoute?: (route: GpxRoute) => boolean;
   onAddRoute: (route: GpxRoute) => void;
+  onEditRoute?: (route: GpxRoute) => void;
   onDeleteRoute: (routeId: string) => void;
   onOrganiseWithRoute: (routeId: string) => void;
 }
@@ -28,7 +30,9 @@ export function RoutesView({
   walkerName,
   unit,
   initialShowUpload = false,
+  canManageRoute,
   onAddRoute,
+  onEditRoute,
   onDeleteRoute,
   onOrganiseWithRoute,
 }: RoutesViewProps) {
@@ -215,7 +219,17 @@ export function RoutesView({
                     {activeRoute.name}
                   </h2>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {canManageRoute?.(activeRoute) && onEditRoute && (
+                    <button
+                      type="button"
+                      onClick={() => onEditRoute(activeRoute)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#1F5A3F]/30 bg-[#EEF5F0] px-3 py-2 text-xs font-medium text-[#1F5A3F] hover:bg-[#E1EFE6] whitespace-nowrap shrink-0"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      <span>Edit route</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => triggerGpxDownload(activeRoute)}

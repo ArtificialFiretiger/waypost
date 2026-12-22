@@ -83,6 +83,7 @@ export default function App() {
   const [editingWalk, setEditingWalk] = useState<Walk | null>(null);
   const [preselectedRouteId, setPreselectedRouteId] = useState<string | null>(null);
   const [detailWalkId, setDetailWalkId] = useState<string | null>(null);
+  const [editorRouteToLoad, setEditorRouteToLoad] = useState<{ route: GpxRoute; nonce: number } | null>(null);
 
   const isAdmin = Boolean(adminToken);
   const activeToken = adminToken ?? memberToken;
@@ -97,6 +98,16 @@ export default function App() {
       if (walk.createdBy.trim().toLowerCase() === memberNameLower) return true;
       if (walk.leader.trim().toLowerCase() === memberNameLower) return true;
       return false;
+    },
+    [isAdmin, currentMember]
+  );
+
+  const canManageRoute = useCallback(
+    (route: GpxRoute): boolean => {
+      if (isAdmin) return true;
+      if (!currentMember) return false;
+      if (route.uploadedById && route.uploadedById === currentMember.id) return true;
+      return route.uploadedBy.trim().toLowerCase() === currentMember.name.trim().toLowerCase();
     },
     [isAdmin, currentMember]
   );
@@ -313,16 +324,42 @@ export default function App() {
     [activeToken, requireSignedIn]
   );
 
-  const handleAddRoute = useCallback(async (route: GpxRoute): Promise<GpxRoute | null> => {
-    setServerError(null);
-    try {
-      const saved = await api.createRoute(route);
-      setRoutes((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
-      return saved;
-    } catch (err) {
-      setServerError(err instanceof Error ? err.message : 'Could not save GPX route.');
-      return null;
-    }
+  const handleAddRoute = useCallback(
+    async (route: GpxRoute): Promise<GpxRoute | null> => {
+      setServerError(null);
+      try {
+        const saved = await api.createRoute(route, activeToken);
+        setRoutes((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
+        return saved;
+      } catch (err) {
+        setServerError(err instanceof Error ? err.message : 'Could not save GPX route.');
+        return null;
+      }
+    },
+    [activeToken]
+  );
+
+  const handleUpdateRoute = useCallback(
+    async (route: GpxRoute): Promise<GpxRoute | null> => {
+      if (!requireSignedIn('Sign in to save changes over this GPX route.')) {
+        return null;
+      }
+      setServerError(null);
+      try {
+        const saved = await api.updateRoute(route, activeToken);
+        setRoutes((prev) => prev.map((r) => (r.id === saved.id ? saved : r)));
+        return saved;
+      } catch (err) {
+        setServerError(err instanceof Error ? err.message : 'Could not update GPX route.');
+        return null;
+      }
+    },
+    [activeToken, requireSignedIn]
+  );
+
+  const handleEditRouteFromView = useCallback((route: GpxRoute) => {
+    setEditorRouteToLoad({ route, nonce: Date.now() });
+    setActiveTab('map');
   }, []);
 
   const handleCreateWalkFromRoute = useCallback(
@@ -909,7 +946,9 @@ export default function App() {
           walkerName={walkerName}
           unit={unitSystem}
           initialShowUpload={openUploadOnRoutes}
+          canManageRoute={canManageRoute}
           onAddRoute={(r) => void handleAddRoute(r)}
+          onEditRoute={handleEditRouteFromView}
           onDeleteRoute={(id) => void handleDeleteRoute(id)}
           onOrganiseWithRoute={(routeId) => openNewWalkModal(routeId)}
         />
@@ -922,9 +961,12 @@ export default function App() {
           walkerName={walkerName}
           authToken={activeToken}
           unit={unitSystem}
+          canManageRoute={canManageRoute}
+          initialEditRoute={editorRouteToLoad}
           onOpenWalk={(walk) => setDetailWalkId(walk.id)}
           onToggleInterest={(id) => void handleToggleInterest(id)}
           onSaveRoute={handleAddRoute}
+          onUpdateRoute={handleUpdateRoute}
           onCreateWalkFromRoute={handleCreateWalkFromRoute}
         />
       )}

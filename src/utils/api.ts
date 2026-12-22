@@ -263,11 +263,25 @@ export const api = {
     return requestJson<Omit<PlaceSuggestion, 'id'>>(`/api/places/reverse?${qs.toString()}`, {}, token);
   },
 
-  createRoute: (route: GpxRoute) =>
-    requestJson<GpxRoute>('/api/routes', {
-      method: 'POST',
-      body: JSON.stringify(route),
-    }),
+  createRoute: (route: GpxRoute, token?: string | null) =>
+    requestJson<GpxRoute>(
+      '/api/routes',
+      {
+        method: 'POST',
+        body: JSON.stringify(route),
+      },
+      token
+    ),
+
+  updateRoute: (route: GpxRoute, token?: string | null) =>
+    requestJson<GpxRoute>(
+      `/api/routes/${encodeURIComponent(route.id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(route),
+      },
+      token
+    ),
 
   snapRoutePoints: (
     payload: {
