@@ -28,6 +28,24 @@ function loadUiPrefs(): { unitSystem: 'km' | 'mi' } {
   }
 }
 
+function getWalkTimestampMs(walk: Walk): number | null {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(walk.date.trim());
+  if (!dateMatch) return null;
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  const timeMatch = /^(\d{1,2}):(\d{2})/.exec(walk.time.trim());
+  const hour = timeMatch ? Math.min(23, Math.max(0, Number(timeMatch[1]))) : 23;
+  const minute = timeMatch ? Math.min(59, Math.max(0, Number(timeMatch[2]))) : 59;
+  const ts = new Date(year, month - 1, day, hour, minute, 0, 0).getTime();
+  return Number.isNaN(ts) ? null : ts;
+}
+
+function isWalkInPast(walk: Walk, nowMs: number): boolean {
+  const ts = getWalkTimestampMs(walk);
+  return ts !== null && ts < nowMs;
+}
+
 export default function App() {
   const initialPrefs = useMemo(() => loadUiPrefs(), []);
 
@@ -56,6 +74,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | Difficulty>('All');
   const [sortBy, setSortBy] = useState<'soonest' | 'popular' | 'distance'>('soonest');
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Modals
   const [loginOpen, setLoginOpen] = useState(false);
@@ -121,6 +140,11 @@ export default function App() {
       // Ignore storage failures
     }
   }, [unitSystem]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const fetchBootstrap = useCallback(async () => {
     setLoading(true);
@@ -310,9 +334,9 @@ export default function App() {
     }
   }, []);
 
-  const filteredWalks = useMemo(() => {
+  const matchingWalks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = walks.filter((w) => {
+    return walks.filter((w) => {
       if (difficultyFilter !== 'All' && w.difficulty !== difficultyFilter) return false;
       if (!q) return true;
       return (
@@ -321,23 +345,166 @@ export default function App() {
         w.leader.toLowerCase().includes(q)
       );
     });
+  }, [walks, searchQuery, difficultyFilter]);
 
+  const upcomingWalks = useMemo(() => {
+    const list = matchingWalks.filter((w) => !isWalkInPast(w, nowMs));
     return [...list].sort((a, b) => {
       if (sortBy === 'popular') return b.interestedMembers.length - a.interestedMembers.length;
       if (sortBy === 'distance') return b.distanceKm - a.distanceKm;
       return `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`);
     });
-  }, [walks, searchQuery, difficultyFilter, sortBy]);
+  }, [matchingWalks, sortBy, nowMs]);
 
-  const totalInterest = useMemo(
-    () => walks.reduce((acc, w) => acc + w.interestedMembers.length, 0),
-    [walks]
+  const previousWalks = useMemo(() => {
+    const list = matchingWalks.filter((w) => isWalkInPast(w, nowMs));
+    return [...list].sort((a, b) => {
+      if (sortBy === 'popular') return b.interestedMembers.length - a.interestedMembers.length;
+      if (sortBy === 'distance') return b.distanceKm - a.distanceKm;
+      return `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`);
+    });
+  }, [matchingWalks, sortBy, nowMs]);
+
+  const allUpcomingWalks = useMemo(
+    () => walks.filter((w) => !isWalkInPast(w, nowMs)),
+    [walks, nowMs]
   );
 
-  const totalRouteKm = useMemo(
-    () => routes.reduce((acc, r) => acc + r.distanceKm, 0),
-    [routes]
+  const upcomingInterest = useMemo(
+    () => allUpcomingWalks.reduce((acc, w) => acc + w.interestedMembers.length, 0),
+    [allUpcomingWalks]
   );
+
+  const renderWalkCard = (walk: Walk, isPast: boolean) => {
+    const isInterested = Boolean(walkerName && walk.interestedMembers.includes(walkerName));
+    const isCancelled = walk.status === 'cancelled';
+    const linkedRoute = walk.routeId ? routes.find((r) => r.id === walk.routeId) : null;
+
+    return (
+      <article
+        key={walk.id}
+        className={`group flex flex-col overflow-hidden rounded-xl border transition-colors ${
+          isCancelled
+            ? 'border-[#E8CFCB] bg-[#FDF5F4] hover:border-[#D9ABA4]'
+            : isPast
+              ? 'border-[#DCE1DA] bg-[#FAFBF9] hover:border-[#B6C2B5]'
+              : 'border-[#DCE1DA] bg-white hover:border-[#B6C2B5]'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setDetailWalkId(walk.id)}
+          className="relative h-44 w-full overflow-hidden bg-[#E7ECE6] text-left"
+        >
+          <FallbackImage
+            src={walk.coverImage}
+            alt={walk.title}
+            className={`h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
+              isCancelled ? 'opacity-65 grayscale-[35%]' : isPast ? 'opacity-90' : ''
+            }`}
+          />
+        </button>
+
+        <div className="flex flex-1 flex-col p-5">
+          <p className="text-xs text-[#64736A]">
+            <span>{formatWalkDate(walk.date)}</span>
+            <span aria-hidden="true"> · </span>
+            <span className="tabular-nums">{walk.time}</span>
+            <span aria-hidden="true"> · </span>
+            <span>{walk.difficulty}</span>
+            {isCancelled && (
+              <>
+                <span aria-hidden="true"> · </span>
+                <span className="font-medium text-[#A63A2B]">Cancelled</span>
+              </>
+            )}
+          </p>
+
+          <button
+            type="button"
+            onClick={() => setDetailWalkId(walk.id)}
+            className="mt-1.5 text-left"
+          >
+            <h3
+              className={`text-lg font-semibold leading-snug transition-colors ${
+                isCancelled
+                  ? 'text-[#6D4742] line-through decoration-[#A63A2B]/60'
+                  : 'text-[#17201B] group-hover:text-[#1F5A3F]'
+              }`}
+            >
+              {walk.title}
+            </h3>
+          </button>
+
+          <div className="mt-2.5 space-y-1 text-xs text-[#526058]">
+            <p className="flex items-center gap-1.5 truncate">
+              <MapPin className="h-3.5 w-3.5 shrink-0 text-[#64736A]" />
+              <span className="truncate">{walk.locationName}</span>
+            </p>
+            <p className="flex items-center gap-1.5 truncate">
+              <Calendar className="h-3.5 w-3.5 shrink-0 text-[#64736A]" />
+              <span className="truncate">Leader: {walk.leader}</span>
+            </p>
+            {linkedRoute && (
+              <p className="flex items-center gap-1.5 truncate text-[#1F5A3F]">
+                <Route className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">GPX attached: {linkedRoute.name}</span>
+              </p>
+            )}
+          </div>
+
+          <p className="mt-3 font-mono text-xs tabular-nums text-[#3B4941]">
+            {formatDistance(walk.distanceKm, unitSystem)} · +
+            {formatElevation(walk.elevationGainM, unitSystem)} · {formatDuration(walk.estimatedMinutes)}
+          </p>
+
+          <div className="mt-auto flex items-center justify-between gap-2 border-t border-[#EAECE7] pt-4">
+            <span className="text-xs text-[#526058] tabular-nums">
+              {walk.interestedMembers.length} interested
+              {(walk.comments?.length ?? 0) > 0 && (
+                <>
+                  <span aria-hidden="true"> · </span>
+                  <button
+                    type="button"
+                    onClick={() => setDetailWalkId(walk.id)}
+                    className="hover:text-[#1F5A3F] hover:underline"
+                  >
+                    {walk.comments!.length} comment{walk.comments!.length === 1 ? '' : 's'}
+                  </button>
+                </>
+              )}
+            </span>
+            {isPast ? (
+              <button
+                type="button"
+                onClick={() => setDetailWalkId(walk.id)}
+                className="inline-flex items-center rounded-lg border border-[#D4DAD2] bg-white px-3 py-1.5 text-xs font-medium text-[#3B4941] transition-colors hover:bg-[#F3F5F1] whitespace-nowrap shrink-0"
+              >
+                View details
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleToggleInterest(walk.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  isInterested
+                    ? 'bg-[#E5EFE9] text-[#1F5A3F] hover:bg-[#D5E6DC]'
+                    : 'bg-[#1F5A3F] text-white hover:bg-[#174631]'
+                }`}
+              >
+                {isInterested ? (
+                  <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
+                ) : (
+                  <Users className="h-3.5 w-3.5" />
+                )}
+                <span>{isInterested ? 'Interested' : "I'm interested"}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </article>
+    );
+  };
 
   const clubData: ClubData = useMemo(
     () => ({ walkerName, walks, routes, unitSystem }),
@@ -592,30 +759,18 @@ export default function App() {
 
           <section
             aria-label="Walking group summary"
-            className="mt-6 grid grid-cols-2 divide-y divide-[#DCE1DA] rounded-xl border border-[#DCE1DA] bg-white sm:grid-cols-4 sm:divide-x sm:divide-y-0"
+            className="mt-6 grid grid-cols-2 divide-x divide-[#DCE1DA] rounded-xl border border-[#DCE1DA] bg-white"
           >
             <div className="px-5 py-4">
               <p className="text-xs text-[#64736A]">Upcoming walks</p>
               <p className="mt-1 font-mono text-2xl font-medium tabular-nums text-[#17201B]">
-                {loading ? '—' : walks.length}
+                {loading ? '—' : allUpcomingWalks.length}
               </p>
             </div>
             <div className="px-5 py-4">
               <p className="text-xs text-[#64736A]">Members interested</p>
               <p className="mt-1 font-mono text-2xl font-medium tabular-nums text-[#17201B]">
-                {loading ? '—' : totalInterest}
-              </p>
-            </div>
-            <div className="px-5 py-4">
-              <p className="text-xs text-[#64736A]">Shared GPX routes</p>
-              <p className="mt-1 font-mono text-2xl font-medium tabular-nums text-[#17201B]">
-                {loading ? '—' : routes.length}
-              </p>
-            </div>
-            <div className="px-5 py-4">
-              <p className="text-xs text-[#64736A]">Mapped distance</p>
-              <p className="mt-1 font-mono text-2xl font-medium tabular-nums text-[#17201B]">
-                {loading ? '—' : formatDistance(totalRouteKm, unitSystem)}
+                {loading ? '—' : upcomingInterest}
               </p>
             </div>
           </section>
@@ -673,11 +828,15 @@ export default function App() {
                   <div key={i} className="h-80 animate-pulse rounded-xl border border-[#DCE1DA] bg-white" />
                 ))}
               </div>
-            ) : filteredWalks.length === 0 ? (
+            ) : upcomingWalks.length === 0 ? (
               <div className="rounded-xl border border-[#DCE1DA] bg-white px-6 py-16 text-center">
-                <p className="text-base font-medium text-[#17201B]">No walks match your filters</p>
+                <p className="text-base font-medium text-[#17201B]">
+                  {allUpcomingWalks.length === 0 ? 'No upcoming walks scheduled' : 'No upcoming walks match your filters'}
+                </p>
                 <p className="mt-1 text-sm text-[#526058]">
-                  Adjust your search or organise a new group walk.
+                  {allUpcomingWalks.length === 0
+                    ? 'Organise a new group walk to get started.'
+                    : 'Adjust your search or organise a new group walk.'}
                 </p>
                 <button
                   type="button"
@@ -690,130 +849,40 @@ export default function App() {
               </div>
             ) : (
               <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-                {filteredWalks.map((walk) => {
-                  const isInterested = Boolean(
-                    walkerName && walk.interestedMembers.includes(walkerName)
-                  );
-                  const isCancelled = walk.status === 'cancelled';
-                  const linkedRoute = walk.routeId
-                    ? routes.find((r) => r.id === walk.routeId)
-                    : null;
-
-                  return (
-                    <article
-                      key={walk.id}
-                      className={`group flex flex-col overflow-hidden rounded-xl border transition-colors ${
-                        isCancelled
-                          ? 'border-[#E8CFCB] bg-[#FDF5F4] hover:border-[#D9ABA4]'
-                          : 'border-[#DCE1DA] bg-white hover:border-[#B6C2B5]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setDetailWalkId(walk.id)}
-                        className="relative h-44 w-full overflow-hidden bg-[#E7ECE6] text-left"
-                      >
-                        <FallbackImage
-                          src={walk.coverImage}
-                          alt={walk.title}
-                          className={`h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
-                            isCancelled ? 'opacity-65 grayscale-[35%]' : ''
-                          }`}
-                        />
-                      </button>
-
-                      <div className="flex flex-1 flex-col p-5">
-                        <p className="text-xs text-[#64736A]">
-                          <span>{formatWalkDate(walk.date)}</span>
-                          <span aria-hidden="true"> · </span>
-                          <span className="tabular-nums">{walk.time}</span>
-                          <span aria-hidden="true"> · </span>
-                          <span>{walk.difficulty}</span>
-                          {isCancelled && (
-                            <>
-                              <span aria-hidden="true"> · </span>
-                              <span className="font-medium text-[#A63A2B]">Cancelled</span>
-                            </>
-                          )}
-                        </p>
-
-                        <button
-                          type="button"
-                          onClick={() => setDetailWalkId(walk.id)}
-                          className="mt-1.5 text-left"
-                        >
-                          <h3
-                            className={`text-lg font-semibold leading-snug transition-colors ${
-                              isCancelled
-                                ? 'text-[#6D4742] line-through decoration-[#A63A2B]/60'
-                                : 'text-[#17201B] group-hover:text-[#1F5A3F]'
-                            }`}
-                          >
-                            {walk.title}
-                          </h3>
-                        </button>
-
-                        <div className="mt-2.5 space-y-1 text-xs text-[#526058]">
-                          <p className="flex items-center gap-1.5 truncate">
-                            <MapPin className="h-3.5 w-3.5 shrink-0 text-[#64736A]" />
-                            <span className="truncate">{walk.locationName}</span>
-                          </p>
-                          <p className="flex items-center gap-1.5 truncate">
-                            <Calendar className="h-3.5 w-3.5 shrink-0 text-[#64736A]" />
-                            <span className="truncate">Leader: {walk.leader}</span>
-                          </p>
-                          {linkedRoute && (
-                            <p className="flex items-center gap-1.5 truncate text-[#1F5A3F]">
-                              <Route className="h-3.5 w-3.5 shrink-0" />
-                              <span className="truncate">GPX attached: {linkedRoute.name}</span>
-                            </p>
-                          )}
-                        </div>
-
-                        <p className="mt-3 font-mono text-xs tabular-nums text-[#3B4941]">
-                          {formatDistance(walk.distanceKm, unitSystem)} · +{formatElevation(walk.elevationGainM, unitSystem)} · {formatDuration(walk.estimatedMinutes)}
-                        </p>
-
-                        <div className="mt-auto flex items-center justify-between gap-2 border-t border-[#EAECE7] pt-4">
-                          <span className="text-xs text-[#526058] tabular-nums">
-                            {walk.interestedMembers.length} interested
-                            {(walk.comments?.length ?? 0) > 0 && (
-                              <>
-                                <span aria-hidden="true"> · </span>
-                                <button
-                                  type="button"
-                                  onClick={() => setDetailWalkId(walk.id)}
-                                  className="hover:text-[#1F5A3F] hover:underline"
-                                >
-                                  {walk.comments!.length} comment{walk.comments!.length === 1 ? '' : 's'}
-                                </button>
-                              </>
-                            )}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleInterest(walk.id)}
-                            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                              isInterested
-                                ? 'bg-[#E5EFE9] text-[#1F5A3F] hover:bg-[#D5E6DC]'
-                                : 'bg-[#1F5A3F] text-white hover:bg-[#174631]'
-                            }`}
-                          >
-                            {isInterested ? (
-                              <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
-                            ) : (
-                              <Users className="h-3.5 w-3.5" />
-                            )}
-                            <span>{isInterested ? 'Interested' : "I'm interested"}</span>
-                          </button>
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
+                {upcomingWalks.map((walk) => renderWalkCard(walk, false))}
               </div>
             )}
           </section>
+
+          {!loading && (
+            <section className="mt-12 border-t border-[#DCE1DA] pt-10">
+              <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <h2 className="text-2xl font-semibold tracking-tight text-[#17201B]">
+                    Previous walks
+                  </h2>
+                  <p className="mt-1 text-sm text-[#526058]">
+                    Past group walks remain here so members can review routes, notes, and comments.
+                  </p>
+                </div>
+                <span className="text-xs text-[#64736A] tabular-nums">
+                  {previousWalks.length} {previousWalks.length === 1 ? 'walk' : 'walks'}
+                </span>
+              </div>
+
+              {previousWalks.length === 0 ? (
+                <div className="rounded-xl border border-[#DCE1DA] bg-white px-5 py-6 text-sm text-[#64736A]">
+                  {searchQuery.trim() || difficultyFilter !== 'All'
+                    ? 'No previous walks match your current search or difficulty filter.'
+                    : 'No previous walks yet — walks automatically move here once their scheduled date and time pass.'}
+                </div>
+              ) : (
+                <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+                  {previousWalks.map((walk) => renderWalkCard(walk, true))}
+                </div>
+              )}
+            </section>
+          )}
         </main>
       )}
 
