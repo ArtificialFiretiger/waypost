@@ -5,6 +5,7 @@ import type {
   GpxSearchResponse,
   Member,
   MemberPublic,
+  PlaceSuggestion,
   StatusUpdateResponse,
   Walk,
   WalkStatus,
@@ -233,6 +234,32 @@ export const api = {
       },
       token
     ),
+
+  searchPlaces: (
+    params: { q: string; lat?: number; lng?: number },
+    token?: string | null,
+    signal?: AbortSignal
+  ) => {
+    const qs = new URLSearchParams({
+      q: params.q,
+      ...(typeof params.lat === 'number' && typeof params.lng === 'number'
+        ? { lat: String(params.lat), lng: String(params.lng) }
+        : {}),
+    });
+    return requestJson<{ suggestions: PlaceSuggestion[] }>(
+      `/api/places/search?${qs.toString()}`,
+      { signal },
+      token
+    );
+  },
+
+  reverseGeocode: (coords: { lat: number; lng: number }, token?: string | null) => {
+    const qs = new URLSearchParams({
+      lat: String(coords.lat),
+      lng: String(coords.lng),
+    });
+    return requestJson<Omit<PlaceSuggestion, 'id'>>(`/api/places/reverse?${qs.toString()}`, {}, token);
+  },
 
   createRoute: (route: GpxRoute) =>
     requestJson<GpxRoute>('/api/routes', {

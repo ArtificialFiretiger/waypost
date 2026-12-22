@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { APIProvider } from '@vis.gl/react-google-maps';
 import { Calendar, Check, Mail, MapPin, Plus, Route, Upload, Users, X } from 'lucide-react';
 import { COVER_IMAGES } from './data/seed';
 import { AdminView } from './components/AdminView';
@@ -14,7 +13,6 @@ import type { ClubData, Difficulty, GpxRoute, MemberPublic, NavTab, Walk, WalkSt
 import { api } from './utils/api';
 import { formatDistance, formatDuration, formatElevation, formatWalkDate } from './utils/gpx';
 
-const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() ?? '';
 const PREFS_KEY = 'waypost-ui-prefs-v1';
 
 function loadUiPrefs(): { unitSystem: 'km' | 'mi' } {
@@ -53,8 +51,6 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<NavTab>('walks');
   const [openUploadOnRoutes, setOpenUploadOnRoutes] = useState(false);
-
-  const [quotaExceeded, setQuotaExceeded] = useState(false);
 
   // Filters on Walks home view
   const [searchQuery, setSearchQuery] = useState('');
@@ -119,12 +115,6 @@ export default function App() {
   }, [adminToken, memberToken]);
 
   useEffect(() => {
-    const handleQuota = () => setQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', handleQuota);
-    return () => window.removeEventListener('gmp-quota-exceeded', handleQuota);
-  }, []);
-
-  useEffect(() => {
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify({ unitSystem }));
     } catch {
@@ -152,8 +142,6 @@ export default function App() {
   useEffect(() => {
     void fetchBootstrap();
   }, [fetchBootstrap]);
-
-  const apiAvailable = Boolean(MAPS_API_KEY) && !quotaExceeded;
 
   const handleToggleInterest = useCallback(
     async (walkId: string) => {
@@ -378,26 +366,8 @@ export default function App() {
     { id: 'admin', label: 'Admin' },
   ];
 
-  const appShell = (
+  return (
     <div className="min-h-screen bg-[#F6F7F4] text-[#17201B]">
-      {/* Required Google Maps Demo Key Quota Banner */}
-      {quotaExceeded && (
-        <div className="sticky top-0 z-50 border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-center text-xs text-amber-900 shadow-sm md:text-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-semibold text-amber-950 underline hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
-      )}
-
       {/* Top Bar Contract: exactly 3 zones separated by gap-8 */}
       <header className="sticky top-0 z-40 border-b border-[#DCE1DA] bg-white/95 backdrop-blur-sm">
         <div className="mx-auto flex h-16 max-w-[1280px] items-center justify-between gap-8 px-5 sm:px-8">
@@ -852,7 +822,6 @@ export default function App() {
           routes={routes}
           walkerName={walkerName}
           unit={unitSystem}
-          apiAvailable={apiAvailable}
           initialShowUpload={openUploadOnRoutes}
           onAddRoute={(r) => void handleAddRoute(r)}
           onDeleteRoute={(id) => void handleDeleteRoute(id)}
@@ -866,7 +835,6 @@ export default function App() {
           routes={routes}
           walkerName={walkerName}
           unit={unitSystem}
-          apiAvailable={apiAvailable}
           onOpenWalk={(walk) => setDetailWalkId(walk.id)}
           onToggleInterest={(id) => void handleToggleInterest(id)}
         />
@@ -946,7 +914,6 @@ export default function App() {
         editingWalk={editingWalk}
         preselectedRouteId={preselectedRouteId}
         unit={unitSystem}
-        apiAvailable={apiAvailable}
         onSaveWalk={(w, r, statusEmailOption) => void handleSaveWalk(w, r, statusEmailOption)}
       />
 
@@ -957,7 +924,6 @@ export default function App() {
         currentMemberId={currentMember?.id ?? null}
         isSignedIn={Boolean(activeToken)}
         unit={unitSystem}
-        apiAvailable={apiAvailable}
         canManage={detailWalk ? canManageWalk(detailWalk) : false}
         isAdmin={isAdmin}
         onClose={() => setDetailWalkId(null)}
@@ -977,15 +943,5 @@ export default function App() {
         onDeleteComment={handleDeleteComment}
       />
     </div>
-  );
-
-  if (!MAPS_API_KEY) {
-    return appShell;
-  }
-
-  return (
-    <APIProvider apiKey={MAPS_API_KEY} language="en" region="GB">
-      {appShell}
-    </APIProvider>
   );
 }

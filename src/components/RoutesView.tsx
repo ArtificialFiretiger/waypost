@@ -17,7 +17,6 @@ interface RoutesViewProps {
   routes: GpxRoute[];
   walkerName: string;
   unit: 'km' | 'mi';
-  apiAvailable: boolean;
   initialShowUpload?: boolean;
   onAddRoute: (route: GpxRoute) => void;
   onDeleteRoute: (routeId: string) => void;
@@ -28,7 +27,6 @@ export function RoutesView({
   routes,
   walkerName,
   unit,
-  apiAvailable,
   initialShowUpload = false,
   onAddRoute,
   onDeleteRoute,
@@ -102,7 +100,6 @@ export function RoutesView({
           <GpxUploadPanel
             walkerName={walkerName}
             unit={unit}
-            apiAvailable={apiAvailable}
             sampleRouteForDownload={routes[0]}
             onSaveRoute={(newRoute) => {
               onAddRoute(newRoute);
@@ -251,7 +248,6 @@ export function RoutesView({
                 hoveredPointIndex={hoveredIdx}
                 heightClassName="h-[340px]"
                 unit={unit}
-                apiAvailable={apiAvailable}
               />
 
               <div className="mt-4">

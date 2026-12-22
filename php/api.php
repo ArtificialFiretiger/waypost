@@ -756,6 +756,8 @@ const ALLOWED_GPX_HOSTS = [
     'hikingrepublic.org',
     'overpass-api.de',
     'api.opentopodata.org',
+    'photon.komoot.io',
+    'nominatim.openstreetmap.org',
 ];
 const VISUGPX_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const VISUGPX_REFERER = 'https://www.visugpx.com/bibliotheque/';
@@ -1902,6 +1904,272 @@ if ($method === 'DELETE' && preg_match('#^/api/routes/([a-zA-Z0-9_-]{1,48})$#', 
     }
     writeJsonAtomic($dataDir, 'walks.json', $walks);
     respond(200, ['ok' => true]);
+}
+
+function buildOsmPlaceParts(array $rawParts): array
+{
+    $out = [];
+    $seen = [];
+    foreach ($rawParts as $raw) {
+        $cleaned = cleanStr($raw ?? '', 120);
+        if ($cleaned === '') {
+            continue;
+        }
+        $key = strtolower($cleaned);
+        if (isset($seen[$key])) {
+            continue;
+        }
+        $seen[$key] = true;
+        $out[] = $cleaned;
+    }
+    return $out;
+}
+
+if ($method === 'GET' && $route === '/api/places/search') {
+    $actor = requireAnySession($dataDir);
+    $q = cleanStr($_GET['q'] ?? '', 120);
+    if (strlen($q) < 2) {
+        respond(200, ['suggestions' => []]);
+    }
+
+    $rawLat = isset($_GET['lat']) && is_numeric($_GET['lat']) ? (float) $_GET['lat'] : 999.0;
+    $rawLng = isset($_GET['lng']) && is_numeric($_GET['lng']) ? (float) $_GET['lng'] : 999.0;
+    $hasBias = $rawLat >= -90.0 && $rawLat <= 90.0 && $rawLng >= -180.0 && $rawLng <= 180.0;
+
+    $suggestions = [];
+    $seenKeys = [];
+    $pushSuggestion = function (array $item) use (&$suggestions, &$seenKeys): void {
+        $key = strtolower($item['name']) . '::' . number_format($item['coordinates']['lat'], 3, '.', '') . ',' . number_format($item['coordinates']['lng'], 3, '.', '');
+        if (isset($seenKeys[$key])) {
+            return;
+        }
+        $seenKeys[$key] = true;
+        $suggestions[] = $item;
+    };
+
+    $photonQuery = ['q' => $q, 'limit' => '6', 'lang' => 'en'];
+    if ($hasBias) {
+        $photonQuery['lat'] = number_format($rawLat, 5, '.', '');
+        $photonQuery['lon'] = number_format($rawLng, 5, '.', '');
+    }
+    $photonResp = fetchExternalSingle([
+        'url' => 'https://photon.komoot.io/api/?' . http_build_query($photonQuery),
+        'timeout' => 5,
+        'accept' => 'application/json, */*;q=0.8',
+    ]);
+    if ($photonResp['ok']) {
+        $photonData = json_decode($photonResp['body'], true);
+        if (is_array($photonData) && is_array($photonData['features'] ?? null)) {
+            foreach ($photonData['features'] as $feature) {
+                $coords = $feature['geometry']['coordinates'] ?? null;
+                if (!is_array($coords) || count($coords) < 2) {
+                    continue;
+                }
+                if (!is_numeric($coords[0] ?? null) || !is_numeric($coords[1] ?? null)) {
+                    continue;
+                }
+                $lng = (float) $coords[0];
+                $lat = (float) $coords[1];
+                $props = is_array($feature['properties'] ?? null) ? $feature['properties'] : [];
+                $house = cleanStr($props['housenumber'] ?? '', 20);
+                $street = cleanStr($props['street'] ?? '', 80);
+                $streetLine = trim($house . ' ' . $street);
+                $primary = cleanStr($props['name'] ?? '', 100)
+                    ?: $streetLine
+                    ?: cleanStr($props['locality'] ?? '', 80)
+                    ?: cleanStr($props['city'] ?? '', 80)
+                    ?: cleanStr($props['county'] ?? '', 80);
+                if ($primary === '') {
+                    continue;
+                }
+                $contextParts = buildOsmPlaceParts([
+                    $primary,
+                    ($streetLine !== '' && $streetLine !== $primary) ? $streetLine : '',
+                    $props['locality'] ?? '',
+                    $props['district'] ?? '',
+                    $props['city'] ?? '',
+                    $props['county'] ?? '',
+                    $props['state'] ?? '',
+                    $props['country'] ?? '',
+                ]);
+                $address = implode(', ', $contextParts);
+                $osmType = cleanStr($props['osm_type'] ?? 'p', 8) ?: 'p';
+                $osmId = cleanStr((string) ($props['osm_id'] ?? count($suggestions)), 32);
+                $shortName = count($contextParts) >= 2 ? ($contextParts[0] . ', ' . $contextParts[1]) : $primary;
+                $pushSuggestion([
+                    'id' => 'photon-' . $osmType . '-' . $osmId,
+                    'name' => $shortName,
+                    'address' => $address,
+                    'coordinates' => ['lat' => round($lat, 6), 'lng' => round($lng, 6)],
+                ]);
+            }
+        }
+    }
+
+    if (count($suggestions) === 0) {
+        $nomQuery = [
+            'format' => 'jsonv2',
+            'q' => $q,
+            'limit' => '6',
+            'addressdetails' => '1',
+            'accept-language' => 'en',
+        ];
+        if ($hasBias) {
+            $delta = 1.2;
+            $nomQuery['viewbox'] = implode(',', [
+                number_format(max(-180.0, $rawLng - $delta), 4, '.', ''),
+                number_format(min(90.0, $rawLat + $delta), 4, '.', ''),
+                number_format(min(180.0, $rawLng + $delta), 4, '.', ''),
+                number_format(max(-90.0, $rawLat - $delta), 4, '.', ''),
+            ]);
+        }
+        $nomResp = fetchExternalSingle([
+            'url' => 'https://nominatim.openstreetmap.org/search?' . http_build_query($nomQuery),
+            'timeout' => 6,
+            'accept' => 'application/json, */*;q=0.8',
+        ]);
+        if (!$nomResp['ok'] && count($suggestions) === 0) {
+            respond(502, ['error' => 'Place search is temporarily unavailable.']);
+        }
+        if ($nomResp['ok']) {
+            $nomList = json_decode($nomResp['body'], true);
+            if (is_array($nomList)) {
+                foreach ($nomList as $item) {
+                    if (!is_array($item) || !is_numeric($item['lat'] ?? null) || !is_numeric($item['lon'] ?? null)) {
+                        continue;
+                    }
+                    $lat = (float) $item['lat'];
+                    $lng = (float) $item['lon'];
+                    $displayParts = array_values(array_filter(array_map(
+                        fn ($s) => cleanStr($s, 100),
+                        explode(',', (string) ($item['display_name'] ?? ''))
+                    ), fn ($s) => $s !== ''));
+                    $addrObj = is_array($item['address'] ?? null) ? $item['address'] : [];
+                    $primary = cleanStr($item['name'] ?? '', 100)
+                        ?: ($displayParts[0] ?? '')
+                        ?: cleanStr($addrObj['village'] ?? $addrObj['town'] ?? $addrObj['city'] ?? '', 100);
+                    if ($primary === '') {
+                        continue;
+                    }
+                    $locality = cleanStr($addrObj['village'] ?? '', 80)
+                        ?: cleanStr($addrObj['town'] ?? '', 80)
+                        ?: cleanStr($addrObj['city'] ?? '', 80)
+                        ?: cleanStr($addrObj['county'] ?? '', 80)
+                        ?: ($displayParts[1] ?? '');
+                    $shortName = ($locality !== '' && strtolower($locality) !== strtolower($primary))
+                        ? ($primary . ', ' . $locality)
+                        : $primary;
+                    $pushSuggestion([
+                        'id' => 'nom-' . cleanStr((string) ($item['place_id'] ?? count($suggestions)), 32),
+                        'name' => $shortName,
+                        'address' => cleanStr($item['display_name'] ?? '', 220) ?: $shortName,
+                        'coordinates' => ['lat' => round($lat, 6), 'lng' => round($lng, 6)],
+                    ]);
+                }
+            }
+        }
+    }
+
+    respond(200, ['suggestions' => array_slice($suggestions, 0, 6)]);
+}
+
+if ($method === 'GET' && $route === '/api/places/reverse') {
+    $actor = requireAnySession($dataDir);
+    $lat = isset($_GET['lat']) && is_numeric($_GET['lat']) ? (float) $_GET['lat'] : 999.0;
+    $lng = isset($_GET['lng']) && is_numeric($_GET['lng']) ? (float) $_GET['lng'] : 999.0;
+    if ($lat < -90.0 || $lat > 90.0 || $lng < -180.0 || $lng > 180.0) {
+        respond(400, ['error' => 'Valid coordinates (lat, lng) are required.']);
+    }
+
+    $coordsOut = ['lat' => round($lat, 6), 'lng' => round($lng, 6)];
+    $fallbackName = number_format($lat, 5, '.', '') . ', ' . number_format($lng, 5, '.', '');
+
+    $nomResp = fetchExternalSingle([
+        'url' => 'https://nominatim.openstreetmap.org/reverse?' . http_build_query([
+            'format' => 'jsonv2',
+            'lat' => number_format($lat, 6, '.', ''),
+            'lon' => number_format($lng, 6, '.', ''),
+            'zoom' => '16',
+            'addressdetails' => '1',
+            'accept-language' => 'en',
+        ]),
+        'timeout' => 5,
+        'accept' => 'application/json, */*;q=0.8',
+    ]);
+    if ($nomResp['ok']) {
+        $data = json_decode($nomResp['body'], true);
+        if (is_array($data)) {
+            $addr = is_array($data['address'] ?? null) ? $data['address'] : [];
+            $displaySegments = array_values(array_filter(array_map(
+                fn ($s) => cleanStr($s, 100),
+                explode(',', (string) ($data['display_name'] ?? ''))
+            ), fn ($s) => $s !== ''));
+            $primary = cleanStr($data['name'] ?? '', 100)
+                ?: cleanStr($addr['tourism'] ?? '', 100)
+                ?: cleanStr($addr['natural'] ?? '', 100)
+                ?: cleanStr($addr['peak'] ?? '', 100)
+                ?: cleanStr($addr['park'] ?? '', 100)
+                ?: cleanStr($addr['leisure'] ?? '', 100)
+                ?: cleanStr($addr['amenity'] ?? '', 100)
+                ?: cleanStr($addr['road'] ?? '', 100)
+                ?: cleanStr($addr['hamlet'] ?? '', 100)
+                ?: cleanStr($addr['village'] ?? '', 100)
+                ?: cleanStr($addr['suburb'] ?? '', 100)
+                ?: cleanStr($addr['town'] ?? '', 100)
+                ?: cleanStr($addr['city'] ?? '', 100)
+                ?: ($displaySegments[0] ?? '');
+            $secondary = cleanStr($addr['hamlet'] ?? '', 80)
+                ?: cleanStr($addr['village'] ?? '', 80)
+                ?: cleanStr($addr['suburb'] ?? '', 80)
+                ?: cleanStr($addr['town'] ?? '', 80)
+                ?: cleanStr($addr['city'] ?? '', 80)
+                ?: cleanStr($addr['county'] ?? '', 80)
+                ?: ($displaySegments[1] ?? '');
+            $parts = buildOsmPlaceParts([$primary, $secondary]);
+            if (count($parts) > 0) {
+                $joined = implode(', ', $parts);
+                respond(200, [
+                    'name' => $joined,
+                    'address' => cleanStr($data['display_name'] ?? '', 220) ?: $joined,
+                    'coordinates' => $coordsOut,
+                ]);
+            }
+        }
+    }
+
+    $photonResp = fetchExternalSingle([
+        'url' => 'https://photon.komoot.io/reverse?' . http_build_query([
+            'lat' => number_format($lat, 6, '.', ''),
+            'lon' => number_format($lng, 6, '.', ''),
+            'lang' => 'en',
+        ]),
+        'timeout' => 5,
+        'accept' => 'application/json, */*;q=0.8',
+    ]);
+    if ($photonResp['ok']) {
+        $photonData = json_decode($photonResp['body'], true);
+        $props = $photonData['features'][0]['properties'] ?? null;
+        if (is_array($props)) {
+            $parts = buildOsmPlaceParts([
+                $props['name'] ?? '',
+                $props['street'] ?? '',
+                ($props['locality'] ?? '') ?: ($props['city'] ?? '') ?: ($props['county'] ?? ''),
+            ]);
+            if (count($parts) > 0) {
+                respond(200, [
+                    'name' => implode(', ', array_slice($parts, 0, 2)),
+                    'address' => implode(', ', $parts),
+                    'coordinates' => $coordsOut,
+                ]);
+            }
+        }
+    }
+
+    respond(200, [
+        'name' => $fallbackName,
+        'address' => '',
+        'coordinates' => $coordsOut,
+    ]);
 }
 
 if ($method === 'GET' && $route === '/api/gpx/search') {

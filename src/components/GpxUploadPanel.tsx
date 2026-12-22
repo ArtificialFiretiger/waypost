@@ -17,7 +17,6 @@ import { RouteMap } from './RouteMap';
 interface GpxUploadPanelProps {
   walkerName: string;
   unit: 'km' | 'mi';
-  apiAvailable: boolean;
   sampleRouteForDownload?: GpxRoute;
   onSaveRoute: (route: GpxRoute) => void;
   onCancel?: () => void;
@@ -26,7 +25,6 @@ interface GpxUploadPanelProps {
 export function GpxUploadPanel({
   walkerName,
   unit,
-  apiAvailable,
   sampleRouteForDownload,
   onSaveRoute,
   onCancel,
@@ -238,7 +236,6 @@ export function GpxUploadPanel({
             hoveredPointIndex={hoveredIdx}
             heightClassName="h-[300px]"
             unit={unit}
-            apiAvailable={apiAvailable}
             compactControls
           />
           <ElevationChart

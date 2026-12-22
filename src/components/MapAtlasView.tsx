@@ -10,7 +10,6 @@ interface MapAtlasViewProps {
   routes: GpxRoute[];
   walkerName: string;
   unit: 'km' | 'mi';
-  apiAvailable: boolean;
   onOpenWalk: (walk: Walk) => void;
   onToggleInterest: (walkId: string) => void;
 }
@@ -20,7 +19,6 @@ export function MapAtlasView({
   routes,
   walkerName,
   unit,
-  apiAvailable,
   onOpenWalk,
   onToggleInterest,
 }: MapAtlasViewProps) {
@@ -194,7 +192,6 @@ export function MapAtlasView({
             hoveredPointIndex={hoveredIdx}
             heightClassName="h-full min-h-[380px]"
             unit={unit}
-            apiAvailable={apiAvailable}
           />
         </div>
 

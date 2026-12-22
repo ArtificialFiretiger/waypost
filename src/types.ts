@@ -196,3 +196,11 @@ export interface GpxSearchResponse {
   gpsCenter?: LatLngPoint | null;
   radiusKm?: number;
 }
+
+export interface PlaceSuggestion {
+  id: string;
+  name: string;
+  address: string;
+  coordinates: LatLngPoint;
+}
+

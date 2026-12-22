@@ -1076,6 +1076,8 @@ const ALLOWED_GPX_HOSTS = new Set([
   'hikingrepublic.org',
   'overpass-api.de',
   'api.opentopodata.org',
+  'photon.komoot.io',
+  'nominatim.openstreetmap.org',
 ]);
 
 const VISUGPX_FETCH_HEADERS = {
@@ -2138,6 +2140,310 @@ async function startServer() {
       return;
     }
     res.json({ ok: true });
+  });
+
+  // --- Free OpenStreetMap Place Autocomplete & Reverse Geocoding ---
+  interface NormalizedPlaceSuggestion {
+    id: string;
+    name: string;
+    address: string;
+    coordinates: { lat: number; lng: number };
+  }
+
+  function buildOsmPlaceParts(parts: Array<string | undefined | null>): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of parts) {
+      const cleaned = cleanString(raw ?? '', 120);
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(cleaned);
+    }
+    return out;
+  }
+
+  app.get('/api/places/search', async (req, res) => {
+    const actor = getSessionFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Please sign in to search map places.' });
+      return;
+    }
+
+    const q = cleanString(typeof req.query.q === 'string' ? req.query.q : '', 120);
+    if (q.length < 2) {
+      res.json({ suggestions: [] });
+      return;
+    }
+
+    const rawLat = req.query.lat !== undefined ? Number(req.query.lat) : NaN;
+    const rawLng = req.query.lng !== undefined ? Number(req.query.lng) : NaN;
+    const hasBias =
+      Number.isFinite(rawLat) &&
+      Number.isFinite(rawLng) &&
+      rawLat >= -90 &&
+      rawLat <= 90 &&
+      rawLng >= -180 &&
+      rawLng <= 180;
+
+    const suggestions: NormalizedPlaceSuggestion[] = [];
+    const seenKeys = new Set<string>();
+
+    const pushSuggestion = (item: NormalizedPlaceSuggestion) => {
+      const dedupeKey = `${item.name.toLowerCase()}::${item.coordinates.lat.toFixed(3)},${item.coordinates.lng.toFixed(3)}`;
+      if (seenKeys.has(dedupeKey)) return;
+      seenKeys.add(dedupeKey);
+      suggestions.push(item);
+    };
+
+    try {
+      const photonParams = new URLSearchParams({
+        q,
+        limit: '6',
+        lang: 'en',
+      });
+      if (hasBias) {
+        photonParams.set('lat', rawLat.toFixed(5));
+        photonParams.set('lon', rawLng.toFixed(5));
+      }
+      const photonData = await fetchAllowlistedJson<{
+        features?: Array<{
+          geometry?: { coordinates?: unknown[] };
+          properties?: Record<string, unknown>;
+        }>;
+      }>(`https://photon.komoot.io/api/?${photonParams.toString()}`, { timeoutMs: 4500 });
+
+      for (const feature of photonData.features ?? []) {
+        const coords = feature.geometry?.coordinates;
+        if (!Array.isArray(coords) || coords.length < 2) continue;
+        const lng = Number(coords[0]);
+        const lat = Number(coords[1]);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+        const props = feature.properties ?? {};
+        const streetLine = [cleanString(props.housenumber, 20), cleanString(props.street, 80)]
+          .filter(Boolean)
+          .join(' ');
+        const primary =
+          cleanString(props.name, 100) ||
+          streetLine ||
+          cleanString(props.locality, 80) ||
+          cleanString(props.city, 80) ||
+          cleanString(props.county, 80);
+        if (!primary) continue;
+
+        const contextParts = buildOsmPlaceParts([
+          primary,
+          streetLine && streetLine !== primary ? streetLine : undefined,
+          cleanString(props.locality, 80),
+          cleanString(props.district, 80),
+          cleanString(props.city, 80),
+          cleanString(props.county, 80),
+          cleanString(props.state, 80),
+          cleanString(props.country, 80),
+        ]);
+        const address = contextParts.join(', ');
+        const osmType = cleanString(props.osm_type, 8) || 'p';
+        const osmId = cleanString(String(props.osm_id ?? suggestions.length), 32);
+
+        pushSuggestion({
+          id: `photon-${osmType}-${osmId}`,
+          name: contextParts.length >= 2 ? `${contextParts[0]}, ${contextParts[1]}` : primary,
+          address,
+          coordinates: { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) },
+        });
+      }
+    } catch {
+      // Fall back to Nominatim below
+    }
+
+    if (suggestions.length === 0) {
+      try {
+        const nomParams = new URLSearchParams({
+          format: 'jsonv2',
+          q,
+          limit: '6',
+          addressdetails: '1',
+          'accept-language': 'en',
+        });
+        if (hasBias) {
+          const delta = 1.2;
+          const viewbox = [
+            Math.max(-180, rawLng - delta).toFixed(4),
+            Math.min(90, rawLat + delta).toFixed(4),
+            Math.min(180, rawLng + delta).toFixed(4),
+            Math.max(-90, rawLat - delta).toFixed(4),
+          ].join(',');
+          nomParams.set('viewbox', viewbox);
+        }
+        const nomList = await fetchAllowlistedJson<
+          Array<{
+            place_id?: number | string;
+            lat?: string;
+            lon?: string;
+            name?: string;
+            display_name?: string;
+            address?: Record<string, string>;
+          }>
+        >(`https://nominatim.openstreetmap.org/search?${nomParams.toString()}`, { timeoutMs: 5000 });
+
+        for (const item of Array.isArray(nomList) ? nomList : []) {
+          const lat = Number(item.lat);
+          const lng = Number(item.lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+          const displayParts = String(item.display_name ?? '')
+            .split(',')
+            .map((s) => cleanString(s, 100))
+            .filter(Boolean);
+          const addrObj = item.address ?? {};
+          const primary =
+            cleanString(item.name, 100) ||
+            displayParts[0] ||
+            cleanString(addrObj.village ?? addrObj.town ?? addrObj.city, 100);
+          if (!primary) continue;
+
+          const locality =
+            cleanString(addrObj.village, 80) ||
+            cleanString(addrObj.town, 80) ||
+            cleanString(addrObj.city, 80) ||
+            cleanString(addrObj.county, 80) ||
+            displayParts[1] ||
+            '';
+          const shortName =
+            locality && locality.toLowerCase() !== primary.toLowerCase()
+              ? `${primary}, ${locality}`
+              : primary;
+
+          pushSuggestion({
+            id: `nom-${cleanString(String(item.place_id ?? suggestions.length), 32)}`,
+            name: shortName,
+            address: cleanString(item.display_name, 220) || shortName,
+            coordinates: { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) },
+          });
+        }
+      } catch {
+        if (suggestions.length === 0) {
+          res.status(502).json({ error: 'Place search is temporarily unavailable.' });
+          return;
+        }
+      }
+    }
+
+    res.json({ suggestions: suggestions.slice(0, 6) });
+  });
+
+  app.get('/api/places/reverse', async (req, res) => {
+    const actor = getSessionFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Please sign in to resolve map coordinates.' });
+      return;
+    }
+
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      res.status(400).json({ error: 'Valid coordinates (lat, lng) are required.' });
+      return;
+    }
+
+    const fallbackName = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+    const coordsOut = { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) };
+
+    try {
+      const nomParams = new URLSearchParams({
+        format: 'jsonv2',
+        lat: lat.toFixed(6),
+        lon: lng.toFixed(6),
+        zoom: '16',
+        addressdetails: '1',
+        'accept-language': 'en',
+      });
+      const data = await fetchAllowlistedJson<{
+        name?: string;
+        display_name?: string;
+        address?: Record<string, string>;
+      }>(`https://nominatim.openstreetmap.org/reverse?${nomParams.toString()}`, { timeoutMs: 4500 });
+
+      const addr = data.address ?? {};
+      const displaySegments = String(data.display_name ?? '')
+        .split(',')
+        .map((s) => cleanString(s, 100))
+        .filter(Boolean);
+
+      const primary =
+        cleanString(data.name, 100) ||
+        cleanString(addr.tourism, 100) ||
+        cleanString(addr.natural, 100) ||
+        cleanString(addr.peak, 100) ||
+        cleanString(addr.park, 100) ||
+        cleanString(addr.leisure, 100) ||
+        cleanString(addr.amenity, 100) ||
+        cleanString(addr.road, 100) ||
+        cleanString(addr.hamlet, 100) ||
+        cleanString(addr.village, 100) ||
+        cleanString(addr.suburb, 100) ||
+        cleanString(addr.town, 100) ||
+        cleanString(addr.city, 100) ||
+        displaySegments[0] ||
+        '';
+
+      const secondary =
+        cleanString(addr.hamlet, 80) ||
+        cleanString(addr.village, 80) ||
+        cleanString(addr.suburb, 80) ||
+        cleanString(addr.town, 80) ||
+        cleanString(addr.city, 80) ||
+        cleanString(addr.county, 80) ||
+        displaySegments[1] ||
+        '';
+
+      const parts = buildOsmPlaceParts([primary, secondary]);
+      if (parts.length > 0) {
+        res.json({
+          name: parts.join(', '),
+          address: cleanString(data.display_name, 220) || parts.join(', '),
+          coordinates: coordsOut,
+        });
+        return;
+      }
+    } catch {
+      // Fall back to Photon reverse below
+    }
+
+    try {
+      const photonParams = new URLSearchParams({
+        lat: lat.toFixed(6),
+        lon: lng.toFixed(6),
+        lang: 'en',
+      });
+      const photonData = await fetchAllowlistedJson<{
+        features?: Array<{ properties?: Record<string, unknown> }>;
+      }>(`https://photon.komoot.io/reverse?${photonParams.toString()}`, { timeoutMs: 4500 });
+
+      const props = photonData.features?.[0]?.properties ?? {};
+      const parts = buildOsmPlaceParts([
+        cleanString(props.name, 100),
+        cleanString(props.street, 80),
+        cleanString(props.locality, 80) || cleanString(props.city, 80) || cleanString(props.county, 80),
+      ]);
+      if (parts.length > 0) {
+        res.json({
+          name: parts.slice(0, 2).join(', '),
+          address: parts.join(', '),
+          coordinates: coordsOut,
+        });
+        return;
+      }
+    } catch {
+      // Return coordinate label fallback
+    }
+
+    res.json({
+      name: fallbackName,
+      address: '',
+      coordinates: coordsOut,
+    });
   });
 
   // --- Free External & Club GPX Search / Import ---

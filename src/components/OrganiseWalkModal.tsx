@@ -26,7 +26,6 @@ interface OrganiseWalkModalProps {
   editingWalk?: Walk | null;
   preselectedRouteId?: string | null;
   unit: 'km' | 'mi';
-  apiAvailable: boolean;
   onSaveWalk: (
     walk: Walk,
     newlyUploadedRoute?: GpxRoute,
@@ -49,7 +48,6 @@ export function OrganiseWalkModal({
   editingWalk,
   preselectedRouteId,
   unit,
-  apiAvailable,
   onSaveWalk,
 }: OrganiseWalkModalProps) {
   const gpxInputRef = useRef<HTMLInputElement>(null);
@@ -593,7 +591,7 @@ export function OrganiseWalkModal({
                     setResolvingPinLocation(false);
                     setLocationName(val);
                   }}
-                  apiAvailable={apiAvailable}
+                  authToken={authToken}
                   biasLocation={userGpsLocation ?? coordinates}
                   placeholder={
                     gpsStatus
@@ -1084,7 +1082,7 @@ export function OrganiseWalkModal({
                   setLocateError(null);
                   setGpsStatus(null);
                   setCoordinates(coords);
-                  setResolvingPinLocation(apiAvailable);
+                  setResolvingPinLocation(true);
                   if (gpxSearchOpen) {
                     void runGpxSearch(gpxSearchQuery, coords, gpxRadiusKm);
                   }
@@ -1099,10 +1097,10 @@ export function OrganiseWalkModal({
                     setLocationName(place.name);
                   }
                 }}
+                authToken={authToken}
                 focusLocation={focusLocation}
                 heightClassName="h-[260px]"
                 unit={unit}
-                apiAvailable={apiAvailable}
                 defaultCenter={coordinates}
                 defaultZoom={11}
                 compactControls

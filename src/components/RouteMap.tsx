@@ -1,22 +1,41 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AdvancedMarker,
-  InfoWindow,
-  Map as GoogleMap,
-  useAdvancedMarkerRef,
-  useMap,
-  useMapsLibrary,
-} from '@vis.gl/react-google-maps';
-import { Compass, Layers, LocateFixed, MapPin, Mountain } from 'lucide-react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import { Layers, LocateFixed } from 'lucide-react';
 import type { GpxPoint, GpxRoute, GpxWaypoint, LatLngPoint, Walk } from '../types';
+import { api } from '../utils/api';
 import { formatDistance, formatElevation } from '../utils/gpx';
 
 type MapLayerType = 'terrain' | 'roadmap' | 'hybrid';
 
+interface TileLayerSpec {
+  url: string;
+  attribution: string;
+  maxZoom: number;
+}
+
+const TILE_LAYERS: Record<MapLayerType, TileLayerSpec> = {
+  terrain: {
+    url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
+    attribution: '© OpenStreetMap contributors, SRTM | © OpenTopoMap',
+    maxZoom: 17,
+  },
+  roadmap: {
+    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '© OpenStreetMap contributors',
+    maxZoom: 19,
+  },
+  hybrid: {
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: 'Tiles © Esri & OpenStreetMap contributors',
+    maxZoom: 19,
+  },
+};
+
 export interface RouteMapProps {
   /** Walks to plot as trailhead markers (optional). */
   walks?: Walk[];
-  /** Currently selected walk ID (highlights marker & optionally shows InfoWindow). */
+  /** Currently selected walk ID (highlights marker & opens popup on click). */
   selectedWalkId?: string | null;
   onSelectWalk?: (walkId: string) => void;
   /** Primary GPX route to draw prominently on the map. */
@@ -35,484 +54,68 @@ export interface RouteMapProps {
   onPickLocation?: (coords: LatLngPoint) => void;
   /** Optional callback invoked after reverse-geocoding a clicked map coordinate. */
   onResolvedPickLocation?: (place: { name: string; address: string; coordinates: LatLngPoint }) => void;
+  /** Optional session token used for authenticated reverse geocoding calls. */
+  authToken?: string | null;
   /** Optional one-shot pan/zoom target (e.g. after clicking Locate me). */
   focusLocation?: { lat: number; lng: number; nonce: number } | null;
   /** CSS height class or pixel height for container (mandatory non-zero height). */
   heightClassName?: string;
   unit?: 'km' | 'mi';
-  apiAvailable?: boolean;
   defaultCenter?: LatLngPoint;
   defaultZoom?: number;
   compactControls?: boolean;
 }
 
-/** Draws imperative google.maps.Polyline tracks stored in useRef (never in useState). */
-function TrackPolylines({
-  activePoints,
-  secondaryRoutes,
-  onSelectRoute,
-}: {
-  activePoints: GpxPoint[] | null;
-  secondaryRoutes: GpxRoute[];
-  onSelectRoute?: (routeId: string) => void;
-}) {
-  const map = useMap();
-  const activeCasingRef = useRef<google.maps.Polyline | null>(null);
-  const activeLineRef = useRef<google.maps.Polyline | null>(null);
-  const secondaryRefs = useRef<google.maps.Polyline[]>([]);
-  const onSelectRouteRef = useRef(onSelectRoute);
-
-  useEffect(() => {
-    onSelectRouteRef.current = onSelectRoute;
-  });
-
-  useEffect(() => {
-    if (!map) return;
-
-    // Clean up previous secondary lines
-    for (const poly of secondaryRefs.current) {
-      poly.setMap(null);
-    }
-    secondaryRefs.current = [];
-
-    for (const route of secondaryRoutes) {
-      if (route.points.length < 2) continue;
-      const poly = new google.maps.Polyline({
-        path: route.points.map((p) => ({ lat: p.lat, lng: p.lng })),
-        strokeColor: '#4A6656',
-        strokeOpacity: 0.45,
-        strokeWeight: 3,
-        clickable: Boolean(onSelectRouteRef.current),
-        zIndex: 10,
-      });
-      if (onSelectRouteRef.current) {
-        poly.addListener('click', () => onSelectRouteRef.current?.(route.id));
-      }
-      poly.setMap(map);
-      secondaryRefs.current.push(poly);
-    }
-
-    return () => {
-      for (const poly of secondaryRefs.current) {
-        poly.setMap(null);
-      }
-      secondaryRefs.current = [];
-    };
-  }, [map, secondaryRoutes]);
-
-  useEffect(() => {
-    if (!map) return;
-
-    if (activeCasingRef.current) {
-      activeCasingRef.current.setMap(null);
-      activeCasingRef.current = null;
-    }
-    if (activeLineRef.current) {
-      activeLineRef.current.setMap(null);
-      activeLineRef.current = null;
-    }
-
-    if (!activePoints || activePoints.length < 2) return;
-    const path = activePoints.map((p) => ({ lat: p.lat, lng: p.lng }));
-
-    const casing = new google.maps.Polyline({
-      path,
-      strokeColor: '#FFFFFF',
-      strokeOpacity: 0.92,
-      strokeWeight: 7,
-      zIndex: 30,
-    });
-    const line = new google.maps.Polyline({
-      path,
-      strokeColor: '#1F5A3F',
-      strokeOpacity: 0.96,
-      strokeWeight: 4,
-      zIndex: 31,
-    });
-
-    casing.setMap(map);
-    line.setMap(map);
-    activeCasingRef.current = casing;
-    activeLineRef.current = line;
-
-    return () => {
-      casing.setMap(null);
-      line.setMap(null);
-    };
-  }, [map, activePoints]);
-
-  return null;
+function createWalkMarkerHtml(selected: boolean): string {
+  const sizeClass = selected
+    ? 'h-8 w-8 scale-110 bg-[#1F5A3F]'
+    : 'h-6 w-6 bg-[#2C3E35] hover:scale-110';
+  const svgSize = selected ? 'h-4 w-4' : 'h-3 w-3';
+  return `<div class="flex items-center justify-center rounded-full border-2 border-white text-white shadow-sm transition-transform ${sizeClass}"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="${svgSize}"><path d="m8 3 4 8 5-5 5 15H2L8 3z"/></svg></div>`;
 }
 
-/** Handles smooth map fitBounds & mapTypeId syncing without looping API calls. */
-function MapViewportController({
-  fitKey,
-  boundsPoints,
-  mapTypeId,
-  focusLocation,
-  onRegisterFit,
-}: {
-  fitKey: string;
-  boundsPoints: LatLngPoint[];
-  mapTypeId: MapLayerType;
-  focusLocation?: { lat: number; lng: number; nonce: number } | null;
-  onRegisterFit: (fn: () => void) => void;
-}) {
-  const map = useMap();
-  const pointsRef = useRef(boundsPoints);
-
-  useEffect(() => {
-    pointsRef.current = boundsPoints;
-  });
-
-  useEffect(() => {
-    if (!map) return;
-    map.setMapTypeId(mapTypeId);
-  }, [map, mapTypeId]);
-
-  const fitNow = useCallback(() => {
-    if (!map) return;
-    const pts = pointsRef.current;
-    if (pts.length === 0) return;
-    if (pts.length === 1) {
-      map.setCenter({ lat: pts[0].lat, lng: pts[0].lng });
-      map.setZoom(13);
-      return;
-    }
-    const bounds = new google.maps.LatLngBounds();
-    for (const pt of pts) {
-      bounds.extend({ lat: pt.lat, lng: pt.lng });
-    }
-    map.fitBounds(bounds, { top: 44, right: 44, bottom: 44, left: 44 });
-  }, [map]);
-
-  useEffect(() => {
-    onRegisterFit(fitNow);
-  }, [fitNow, onRegisterFit]);
-
-  useEffect(() => {
-    if (!map || !fitKey) return;
-    fitNow();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [map, fitKey]);
-
-  useEffect(() => {
-    if (!map || !focusLocation) return;
-    map.panTo({ lat: focusLocation.lat, lng: focusLocation.lng });
-    map.setZoom(15);
-  }, [map, focusLocation]);
-
-  return null;
+function createPickedPinHtml(): string {
+  return `<div class="flex h-8 w-8 items-center justify-center rounded-full border-2 border-white bg-[#B4691E] text-white shadow-md"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/></svg></div>`;
 }
 
-const PLUS_CODE_RE = /^[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,}/i;
-
-function pickBestPlaceName(results: google.maps.GeocoderResult[], coords: LatLngPoint): {
-  name: string;
-  address: string;
-} {
-  const usable = results.filter((r) => {
-    const first = (r.formatted_address ?? '').split(',')[0]?.trim() ?? '';
-    return first !== '' && !PLUS_CODE_RE.test(first);
-  });
-  const pool = usable.length > 0 ? usable : results;
-  if (pool.length === 0) {
-    return { name: `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`, address: '' };
-  }
-
-  // Prefer natural features, parks, POIs, or street-level results over huge administrative regions
-  const preferredTypes = [
-    'point_of_interest',
-    'park',
-    'natural_feature',
-    'establishment',
-    'premise',
-    'street_address',
-    'route',
-    'neighborhood',
-    'sublocality',
-    'locality',
-  ];
-  let best = pool[0];
-  for (const t of preferredTypes) {
-    const match = pool.find((r) => r.types?.includes(t));
-    if (match) {
-      best = match;
-      break;
-    }
-  }
-
-  const address = (best.formatted_address ?? '').trim();
-  const segments = address
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => s !== '' && !PLUS_CODE_RE.test(s));
-
-  const name =
-    segments.length >= 2
-      ? `${segments[0]}, ${segments[1]}`
-      : segments[0] || `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`;
-
-  return { name, address };
+function createBadgeElement(label: string, bgClass: string): HTMLDivElement {
+  const wrap = document.createElement('div');
+  wrap.className = `pointer-events-none inline-flex h-6 -translate-x-1/2 -translate-y-1/2 items-center rounded-full border-2 border-white px-2 text-[10px] font-semibold text-white shadow-sm whitespace-nowrap ${bgClass}`;
+  wrap.textContent = label;
+  return wrap;
 }
 
-/** Loads the Geocoding library only when pickable is true inside <APIProvider>. */
-function MapReverseGeocoder({
-  register,
-}: {
-  register: (
-    fn: ((coords: LatLngPoint) => Promise<{ name: string; address: string }>) | null
-  ) => void;
-}) {
-  const geocodingLib = useMapsLibrary('geocoding');
-  const geocoderRef = useRef<google.maps.Geocoder | null>(null);
-
-  useEffect(() => {
-    if (!geocodingLib) {
-      geocoderRef.current = null;
-      register(null);
-      return;
-    }
-    const geocoder = new geocodingLib.Geocoder();
-    geocoderRef.current = geocoder;
-    register(async (coords: LatLngPoint) => {
-      try {
-        const res = await geocoder.geocode({ location: coords });
-        return pickBestPlaceName(res.results ?? [], coords);
-      } catch {
-        return { name: `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`, address: '' };
-      }
-    });
-    return () => {
-      geocoderRef.current = null;
-      register(null);
-    };
-  }, [geocodingLib, register]);
-
-  return null;
+function createWaypointElement(name: string): HTMLDivElement {
+  const wrap = document.createElement('div');
+  wrap.className =
+    'pointer-events-none inline-flex -translate-x-1/2 -translate-y-1/2 items-center rounded-md border border-white bg-[#B4691E] px-1.5 py-0.5 text-[10px] font-medium text-white shadow-sm whitespace-nowrap';
+  const span = document.createElement('span');
+  span.className = 'max-w-[100px] truncate';
+  span.textContent = name;
+  wrap.appendChild(span);
+  return wrap;
 }
 
-function WalkMarkerItem({
-  walk,
-  selected,
-  onSelect,
-  unit,
-}: {
-  walk: Walk;
-  selected: boolean;
-  onSelect?: (walkId: string) => void;
-  unit: 'km' | 'mi';
-}) {
-  const [markerRef, marker] = useAdvancedMarkerRef();
-  const [infoOpen, setInfoOpen] = useState(false);
+function buildWalkPopupElement(walk: Walk, unit: 'km' | 'mi'): HTMLDivElement {
+  const root = document.createElement('div');
+  root.className = 'min-w-[160px] max-w-[230px] p-0.5 text-[#17201B] font-sans';
 
-  useEffect(() => {
-    if (!selected) setInfoOpen(false);
-  }, [selected]);
+  const titleEl = document.createElement('p');
+  titleEl.className = 'text-sm font-semibold leading-snug text-[#17201B]';
+  titleEl.textContent = walk.title;
+  root.appendChild(titleEl);
 
-  return (
-    <>
-      <AdvancedMarker
-        ref={markerRef}
-        position={{ lat: walk.coordinates.lat, lng: walk.coordinates.lng }}
-        zIndex={selected ? 50 : 20}
-        title={walk.title}
-        onClick={() => {
-          onSelect?.(walk.id);
-          setInfoOpen(true);
-        }}
-      >
-        <div
-          className={`flex items-center justify-center rounded-full border-2 shadow-sm transition-transform ${
-            selected
-              ? 'h-8 w-8 scale-110 border-white bg-[#1F5A3F] text-white'
-              : 'h-6 w-6 border-white bg-[#2C3E35] text-white hover:scale-110'
-          }`}
-        >
-          <Mountain className={selected ? 'h-4 w-4' : 'h-3 w-3'} strokeWidth={2} />
-        </div>
-      </AdvancedMarker>
-      {infoOpen && marker && (
-        <InfoWindow anchor={marker} maxWidth={240} onCloseClick={() => setInfoOpen(false)}>
-          <div className="p-0.5 text-[#17201B]">
-            <p className="font-semibold text-sm leading-snug">{walk.title}</p>
-            <p className="mt-0.5 text-xs text-[#526058]">{walk.locationName}</p>
-            <p className="mt-1 font-mono text-[11px] tabular-nums text-[#526058]">
-              {formatDistance(walk.distanceKm, unit)} · {walk.interestedMembers.length} interested
-            </p>
-          </div>
-        </InfoWindow>
-      )}
-    </>
-  );
-}
+  const locEl = document.createElement('p');
+  locEl.className = 'mt-0.5 text-xs text-[#526058]';
+  locEl.textContent = walk.locationName;
+  root.appendChild(locEl);
 
-/** Clean vector topographic preview when Google Maps key is unavailable or quota is reached. */
-function FallbackTrackPreview({
-  points,
-  waypoints,
-  walks,
-  hoveredPointIndex,
-  title,
-  heightClassName,
-}: {
-  points: GpxPoint[];
-  waypoints: GpxWaypoint[];
-  walks: Walk[];
-  hoveredPointIndex: number | null;
-  title?: string;
-  heightClassName: string;
-}) {
-  const allCoords = useMemo(() => {
-    const arr: Array<{ lat: number; lng: number }> = [];
-    for (const p of points) arr.push({ lat: p.lat, lng: p.lng });
-    for (const w of walks) arr.push(w.coordinates);
-    return arr;
-  }, [points, walks]);
+  const metaEl = document.createElement('p');
+  metaEl.className = 'mt-1 font-mono text-[11px] tabular-nums text-[#526058]';
+  metaEl.textContent = `${formatDistance(walk.distanceKm, unit)} · ${walk.interestedMembers.length} interested`;
+  root.appendChild(metaEl);
 
-  const projected = useMemo(() => {
-    if (allCoords.length === 0) return null;
-    let minLat = Infinity;
-    let maxLat = -Infinity;
-    let minLng = Infinity;
-    let maxLng = -Infinity;
-    for (const c of allCoords) {
-      if (c.lat < minLat) minLat = c.lat;
-      if (c.lat > maxLat) maxLat = c.lat;
-      if (c.lng < minLng) minLng = c.lng;
-      if (c.lng > maxLng) maxLng = c.lng;
-    }
-    const latSpan = Math.max(0.01, maxLat - minLat);
-    const lngSpan = Math.max(0.01, maxLng - minLng);
-    const W = 600;
-    const H = 360;
-    const pad = 42;
-    const scaleX = (W - pad * 2) / lngSpan;
-    const scaleY = (H - pad * 2) / latSpan;
-    const scale = Math.min(scaleX, scaleY);
-    const offsetX = (W - lngSpan * scale) / 2;
-    const offsetY = (H - latSpan * scale) / 2;
-
-    const toXY = (lat: number, lng: number) => ({
-      x: offsetX + (lng - minLng) * scale,
-      y: H - (offsetY + (lat - minLat) * scale),
-    });
-
-    return { W, H, toXY };
-  }, [allCoords]);
-
-  const trackPath =
-    projected && points.length >= 2
-      ? points
-          .map((p, i) => {
-            const { x, y } = projected.toXY(p.lat, p.lng);
-            return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
-          })
-          .join(' ')
-      : '';
-
-  const hoverPt =
-    projected && hoveredPointIndex !== null && points[hoveredPointIndex]
-      ? projected.toXY(points[hoveredPointIndex].lat, points[hoveredPointIndex].lng)
-      : null;
-
-  return (
-    <div
-      className={`relative overflow-hidden rounded-xl border border-[#E2E6E0] bg-[#EEF2EC] ${heightClassName}`}
-    >
-      <div
-        className="h-full w-full"
-        style={{
-          backgroundImage:
-            'radial-gradient(circle at 20% 25%, rgba(31,90,63,0.08), transparent 45%), radial-gradient(circle at 80% 70%, rgba(180,105,30,0.06), transparent 40%)',
-        }}
-      >
-        {projected ? (
-          <svg
-            viewBox={`0 0 ${projected.W} ${projected.H}`}
-            className="h-full w-full"
-            role="img"
-            aria-label={title ? `Topographic route schematic for ${title}` : 'Route schematic preview'}
-          >
-            {/* Subtle contour-like grid rings */}
-            <g stroke="#CBD5C8" strokeWidth="0.8" fill="none" opacity="0.65">
-              <ellipse cx="300" cy="180" rx="230" ry="125" strokeDasharray="4 4" />
-              <ellipse cx="300" cy="180" rx="155" ry="82" />
-              <ellipse cx="300" cy="180" rx="85" ry="44" />
-            </g>
-
-            {trackPath && (
-              <>
-                <path
-                  d={trackPath}
-                  fill="none"
-                  stroke="#FFFFFF"
-                  strokeWidth="8"
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                />
-                <path
-                  d={trackPath}
-                  fill="none"
-                  stroke="#1F5A3F"
-                  strokeWidth="4"
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                />
-              </>
-            )}
-
-            {waypoints.map((wp, i) => {
-              const { x, y } = projected.toXY(wp.lat, wp.lng);
-              return (
-                <g key={i}>
-                  <circle cx={x} cy={y} r={5} fill="#B4691E" stroke="#FFFFFF" strokeWidth={2} />
-                  <text x={x + 8} y={y + 4} className="fill-[#17201B] text-[11px] font-medium">
-                    {wp.name}
-                  </text>
-                </g>
-              );
-            })}
-
-            {points[0] && (() => {
-              const start = projected.toXY(points[0].lat, points[0].lng);
-              return (
-                <circle
-                  cx={start.x}
-                  cy={start.y}
-                  r={7}
-                  fill="#1F5A3F"
-                  stroke="#FFFFFF"
-                  strokeWidth={2.5}
-                />
-              );
-            })()}
-
-            {hoverPt && (
-              <circle
-                cx={hoverPt.x}
-                cy={hoverPt.y}
-                r={7}
-                fill="#B4691E"
-                stroke="#FFFFFF"
-                strokeWidth={2.5}
-              />
-            )}
-          </svg>
-        ) : (
-          <div className="flex h-full flex-col items-center justify-center p-6 text-center text-sm text-[#526058]">
-            <Compass className="mb-2 h-6 w-6 opacity-60" />
-            Upload a GPX track or add a walk location to view the route map.
-          </div>
-        )}
-      </div>
-
-      <div className="pointer-events-none absolute top-3 left-3 flex items-center gap-1.5 rounded-lg border border-[#E2E6E0] bg-white/95 px-2.5 py-1.5 text-xs text-[#526058] shadow-xs">
-        <MapPin className="h-3.5 w-3.5 text-[#1F5A3F]" />
-        <span>Route schematic preview</span>
-      </div>
-    </div>
-  );
+  return root;
 }
 
 export function RouteMap({
@@ -529,27 +132,41 @@ export function RouteMap({
   pickedLocation = null,
   onPickLocation,
   onResolvedPickLocation,
+  authToken = null,
   focusLocation = null,
   heightClassName = 'h-[420px]',
   unit = 'km',
-  apiAvailable = true,
   defaultCenter = { lat: 53.8, lng: -2.5 },
   defaultZoom = 7,
   compactControls = false,
 }: RouteMapProps) {
-  const [mapTypeId, setMapTypeId] = useState<MapLayerType>('terrain');
-  const fitFnRef = useRef<(() => void) | null>(null);
-  const reverseGeocodeRef = useRef<
-    ((coords: LatLngPoint) => Promise<{ name: string; address: string }>) | null
-  >(null);
-  const pickSeqRef = useRef(0);
+  const [mapLayer, setMapLayer] = useState<MapLayerType>('terrain');
 
-  const registerReverseGeocoder = useCallback(
-    (fn: ((coords: LatLngPoint) => Promise<{ name: string; address: string }>) | null) => {
-      reverseGeocodeRef.current = fn;
-    },
-    []
-  );
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const secondaryLayerRef = useRef<L.LayerGroup | null>(null);
+  const activeLayerRef = useRef<L.LayerGroup | null>(null);
+  const walkMarkersLayerRef = useRef<L.LayerGroup | null>(null);
+  const overlayLayerRef = useRef<L.LayerGroup | null>(null);
+  const hoverMarkerRef = useRef<L.Marker | null>(null);
+
+  const pickSeqRef = useRef(0);
+  const pickableRef = useRef(pickable);
+  const onPickLocationRef = useRef(onPickLocation);
+  const onResolvedPickLocationRef = useRef(onResolvedPickLocation);
+  const onSelectWalkRef = useRef(onSelectWalk);
+  const onSelectRouteRef = useRef(onSelectRoute);
+  const authTokenRef = useRef(authToken);
+
+  useEffect(() => {
+    pickableRef.current = pickable;
+    onPickLocationRef.current = onPickLocation;
+    onResolvedPickLocationRef.current = onResolvedPickLocation;
+    onSelectWalkRef.current = onSelectWalk;
+    onSelectRouteRef.current = onSelectRoute;
+    authTokenRef.current = authToken;
+  });
 
   const activePoints = useMemo(() => {
     if (previewPoints && previewPoints.length >= 2) return previewPoints;
@@ -564,7 +181,6 @@ export function RouteMap({
 
   const boundsPoints = useMemo<LatLngPoint[]>(() => {
     if (activePoints && activePoints.length > 0) {
-      // Sample bounds points cleanly
       const step = Math.max(1, Math.floor(activePoints.length / 24));
       const pts: LatLngPoint[] = [];
       for (let i = 0; i < activePoints.length; i += step) {
@@ -582,6 +198,11 @@ export function RouteMap({
     }
     return [];
   }, [activePoints, pickedLocation, walks, selectedWalkId, secondaryRoutes.length]);
+
+  const boundsPointsRef = useRef(boundsPoints);
+  useEffect(() => {
+    boundsPointsRef.current = boundsPoints;
+  }, [boundsPoints]);
 
   const fitKey = useMemo(() => {
     if (previewPoints && previewPoints.length > 0) {
@@ -608,155 +229,336 @@ export function RouteMap({
       ? activePoints[activePoints.length - 1]
       : null;
 
-  const handleRegisterFit = useCallback((fn: () => void) => {
-    fitFnRef.current = fn;
+  const fitNow = useCallback(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const pts = boundsPointsRef.current;
+    if (pts.length === 0) return;
+    if (pts.length === 1) {
+      map.setView([pts[0].lat, pts[0].lng], 13, { animate: false });
+      return;
+    }
+    const bounds = L.latLngBounds(pts.map((pt) => [pt.lat, pt.lng] as [number, number]));
+    if (bounds.isValid()) {
+      map.fitBounds(bounds, { padding: [44, 44], maxZoom: 15, animate: false });
+    }
   }, []);
 
-  if (!apiAvailable) {
-    return (
-      <FallbackTrackPreview
-        points={activePoints ?? []}
-        waypoints={activeWaypoints}
-        walks={walks}
-        hoveredPointIndex={hoveredPointIndex}
-        title={activeRoute?.name}
-        heightClassName={heightClassName}
-      />
-    );
-  }
+  // Initialise Leaflet map instance once
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const initialSpec = TILE_LAYERS.terrain;
+    const map = L.map(el, {
+      center: [defaultCenter.lat, defaultCenter.lng],
+      zoom: defaultZoom,
+      zoomControl: false,
+      attributionControl: false,
+    });
+
+    L.control.zoom({ position: 'topleft' }).addTo(map);
+    L.control.attribution({ position: 'bottomright', prefix: false }).addTo(map);
+
+    const tiles = L.tileLayer(initialSpec.url, {
+      attribution: initialSpec.attribution,
+      maxZoom: initialSpec.maxZoom,
+    }).addTo(map);
+
+    const secondaryGroup = L.layerGroup().addTo(map);
+    const activeGroup = L.layerGroup().addTo(map);
+    const walkGroup = L.layerGroup().addTo(map);
+    const overlayGroup = L.layerGroup().addTo(map);
+
+    mapRef.current = map;
+    tileLayerRef.current = tiles;
+    secondaryLayerRef.current = secondaryGroup;
+    activeLayerRef.current = activeGroup;
+    walkMarkersLayerRef.current = walkGroup;
+    overlayLayerRef.current = overlayGroup;
+
+    const handleMapClick = (ev: L.LeafletMouseEvent) => {
+      if (!pickableRef.current || !onPickLocationRef.current) return;
+      const coords: LatLngPoint = {
+        lat: Number(ev.latlng.lat.toFixed(6)),
+        lng: Number(ev.latlng.lng.toFixed(6)),
+      };
+      onPickLocationRef.current(coords);
+      if (onResolvedPickLocationRef.current) {
+        const seq = ++pickSeqRef.current;
+        void api
+          .reverseGeocode(coords, authTokenRef.current)
+          .then((resolved) => {
+            if (pickSeqRef.current !== seq) return;
+            onResolvedPickLocationRef.current?.({
+              name: resolved.name || `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`,
+              address: resolved.address || '',
+              coordinates: coords,
+            });
+          })
+          .catch(() => {
+            if (pickSeqRef.current !== seq) return;
+            onResolvedPickLocationRef.current?.({
+              name: `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`,
+              address: '',
+              coordinates: coords,
+            });
+          });
+      }
+    };
+
+    map.on('click', handleMapClick);
+
+    const ro = new ResizeObserver(() => {
+      map.invalidateSize({ animate: false });
+    });
+    ro.observe(el);
+
+    return () => {
+      ro.disconnect();
+      map.off('click', handleMapClick);
+      hoverMarkerRef.current = null;
+      map.remove();
+      mapRef.current = null;
+      tileLayerRef.current = null;
+      secondaryLayerRef.current = null;
+      activeLayerRef.current = null;
+      walkMarkersLayerRef.current = null;
+      overlayLayerRef.current = null;
+    };
+    // Intentionally initialised once; subsequent center/zoom changes are driven by fitKey & focusLocation
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Switch tile provider cleanly when layer tab changes
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const spec = TILE_LAYERS[mapLayer];
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current);
+    }
+    const nextLayer = L.tileLayer(spec.url, {
+      attribution: spec.attribution,
+      maxZoom: spec.maxZoom,
+    }).addTo(map);
+    nextLayer.bringToBack();
+    tileLayerRef.current = nextLayer;
+    map.setMaxZoom(spec.maxZoom);
+    if (map.getZoom() > spec.maxZoom) {
+      map.setZoom(spec.maxZoom);
+    }
+  }, [mapLayer]);
+
+  // Cursor hint when map is pickable
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    el.style.cursor = pickable ? 'crosshair' : '';
+  }, [pickable]);
+
+  // Auto-fit map view when fitKey changes (never on pickable pin click)
+  useEffect(() => {
+    if (!mapRef.current || !fitKey) return;
+    fitNow();
+    const rafId = window.requestAnimationFrame(() => {
+      mapRef.current?.invalidateSize({ animate: false });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [fitKey, fitNow]);
+
+  // One-shot pan/zoom focus (e.g. Locate me or Place suggestion chosen)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusLocation) return;
+    const maxZ = TILE_LAYERS[mapLayer].maxZoom;
+    map.setView([focusLocation.lat, focusLocation.lng], Math.min(15, maxZ), { animate: true });
+  }, [focusLocation, mapLayer]);
+
+  // Draw secondary routes
+  useEffect(() => {
+    const group = secondaryLayerRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    for (const route of secondaryRoutes) {
+      if (route.points.length < 2) continue;
+      const latlngs = route.points.map((p) => [p.lat, p.lng] as [number, number]);
+      const poly = L.polyline(latlngs, {
+        color: '#4A6656',
+        opacity: 0.45,
+        weight: 3,
+        interactive: Boolean(onSelectRouteRef.current),
+      });
+      if (onSelectRouteRef.current) {
+        poly.on('click', (e) => {
+          L.DomEvent.stopPropagation(e);
+          onSelectRouteRef.current?.(route.id);
+        });
+      }
+      poly.addTo(group);
+    }
+  }, [secondaryRoutes]);
+
+  // Draw active GPX route with crisp white casing
+  useEffect(() => {
+    const group = activeLayerRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    if (!activePoints || activePoints.length < 2) return;
+    const latlngs = activePoints.map((p) => [p.lat, p.lng] as [number, number]);
+
+    L.polyline(latlngs, {
+      color: '#FFFFFF',
+      opacity: 0.92,
+      weight: 7,
+      interactive: false,
+    }).addTo(group);
+
+    L.polyline(latlngs, {
+      color: '#1F5A3F',
+      opacity: 0.96,
+      weight: 4,
+      interactive: false,
+    }).addTo(group);
+  }, [activePoints]);
+
+  // Render walk trailhead markers & safe DOM popups
+  useEffect(() => {
+    const group = walkMarkersLayerRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    for (const walk of walks) {
+      const isSelected = walk.id === selectedWalkId;
+      const icon = L.divIcon({
+        className: 'bg-transparent border-0',
+        html: createWalkMarkerHtml(isSelected),
+        iconSize: isSelected ? [32, 32] : [24, 24],
+        iconAnchor: isSelected ? [16, 16] : [12, 12],
+        popupAnchor: [0, -14],
+      });
+
+      const marker = L.marker([walk.coordinates.lat, walk.coordinates.lng], {
+        icon,
+        title: walk.title,
+        zIndexOffset: isSelected ? 500 : 100,
+      });
+
+      marker.bindPopup(() => buildWalkPopupElement(walk, unit), {
+        maxWidth: 240,
+        closeButton: true,
+      });
+
+      marker.on('click', () => {
+        onSelectWalkRef.current?.(walk.id);
+      });
+
+      marker.addTo(group);
+    }
+  }, [walks, selectedWalkId, unit]);
+
+  // Render picked pin, start/finish badges, and route waypoints
+  useEffect(() => {
+    const group = overlayLayerRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    if (startPoint) {
+      L.marker([startPoint.lat, startPoint.lng], {
+        icon: L.divIcon({
+          className: 'bg-transparent border-0',
+          html: createBadgeElement('Start', 'bg-[#1F5A3F]'),
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
+        }),
+        interactive: false,
+        zIndexOffset: 320,
+      }).addTo(group);
+    }
+
+    if (endPoint) {
+      L.marker([endPoint.lat, endPoint.lng], {
+        icon: L.divIcon({
+          className: 'bg-transparent border-0',
+          html: createBadgeElement('Finish', 'bg-[#17201B]'),
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
+        }),
+        interactive: false,
+        zIndexOffset: 310,
+      }).addTo(group);
+    }
+
+    for (const wp of activeWaypoints) {
+      L.marker([wp.lat, wp.lng], {
+        icon: L.divIcon({
+          className: 'bg-transparent border-0',
+          html: createWaypointElement(wp.name),
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
+        }),
+        interactive: false,
+        title: wp.ele !== undefined ? `${wp.name} (${formatElevation(wp.ele, unit)})` : wp.name,
+        zIndexOffset: 300,
+      }).addTo(group);
+    }
+
+    if (pickedLocation) {
+      L.marker([pickedLocation.lat, pickedLocation.lng], {
+        icon: L.divIcon({
+          className: 'bg-transparent border-0',
+          html: createPickedPinHtml(),
+          iconSize: [32, 32],
+          iconAnchor: [16, 16],
+        }),
+        interactive: false,
+        title: 'Selected meeting location',
+        zIndexOffset: 600,
+      }).addTo(group);
+    }
+  }, [pickedLocation, startPoint, endPoint, activeWaypoints, unit]);
+
+  // Render hovered elevation scrub dot without redrawing other overlays
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (!hoveredPoint) {
+      if (hoverMarkerRef.current) {
+        map.removeLayer(hoverMarkerRef.current);
+        hoverMarkerRef.current = null;
+      }
+      return;
+    }
+
+    const pos: L.LatLngExpression = [hoveredPoint.lat, hoveredPoint.lng];
+    if (!hoverMarkerRef.current) {
+      hoverMarkerRef.current = L.marker(pos, {
+        icon: L.divIcon({
+          className: 'bg-transparent border-0',
+          html: '<div class="pointer-events-none h-4 w-4 rounded-full border-[2.5px] border-white bg-[#B4691E] shadow-md"></div>',
+          iconSize: [16, 16],
+          iconAnchor: [8, 8],
+        }),
+        interactive: false,
+        zIndexOffset: 750,
+      }).addTo(map);
+    } else {
+      hoverMarkerRef.current.setLatLng(pos);
+    }
+  }, [hoveredPoint]);
 
   return (
     <div
       className={`relative w-full overflow-hidden rounded-xl border border-[#E2E6E0] bg-[#EEF2EC] ${heightClassName}`}
     >
-      <GoogleMap
-        mapId="DEMO_MAP_ID"
-        defaultCenter={defaultCenter}
-        defaultZoom={defaultZoom}
-        gestureHandling="greedy"
-        mapTypeControl={false}
-        streetViewControl={false}
-        fullscreenControl={false}
-        internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-        style={{ width: '100%', height: '100%' }}
-        onClick={(ev) => {
-          if (pickable && onPickLocation && ev.detail.latLng) {
-            const coords: LatLngPoint = {
-              lat: Number(ev.detail.latLng.lat.toFixed(6)),
-              lng: Number(ev.detail.latLng.lng.toFixed(6)),
-            };
-            onPickLocation(coords);
-            if (onResolvedPickLocation) {
-              const seq = ++pickSeqRef.current;
-              const geocoder = reverseGeocodeRef.current;
-              if (geocoder) {
-                void geocoder(coords).then((resolved) => {
-                  if (pickSeqRef.current !== seq) return;
-                  onResolvedPickLocation({ ...resolved, coordinates: coords });
-                });
-              } else {
-                onResolvedPickLocation({
-                  name: `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`,
-                  address: '',
-                  coordinates: coords,
-                });
-              }
-            }
-          }
-        }}
-      >
-        {pickable && <MapReverseGeocoder register={registerReverseGeocoder} />}
-
-        <MapViewportController
-          fitKey={fitKey}
-          boundsPoints={boundsPoints}
-          mapTypeId={mapTypeId}
-          focusLocation={focusLocation}
-          onRegisterFit={handleRegisterFit}
-        />
-
-        <TrackPolylines
-          activePoints={activePoints}
-          secondaryRoutes={secondaryRoutes}
-          onSelectRoute={onSelectRoute}
-        />
-
-        {/* Walk trailhead markers */}
-        {walks.map((walk) => (
-          <WalkMarkerItem
-            key={walk.id}
-            walk={walk}
-            selected={walk.id === selectedWalkId}
-            onSelect={onSelectWalk}
-            unit={unit}
-          />
-        ))}
-
-        {/* Picked location marker inside Organise Walk modal */}
-        {pickedLocation && (
-          <AdvancedMarker position={pickedLocation} zIndex={60} title="Selected meeting location">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full border-2 border-white bg-[#B4691E] text-white shadow-md">
-              <MapPin className="h-4 w-4" strokeWidth={2.2} />
-            </div>
-          </AdvancedMarker>
-        )}
-
-        {/* Active GPX start marker */}
-        {startPoint && (
-          <AdvancedMarker
-            position={{ lat: startPoint.lat, lng: startPoint.lng }}
-            zIndex={42}
-            title="Route start"
-          >
-            <div className="flex h-6 items-center gap-1 rounded-full border-2 border-white bg-[#1F5A3F] px-2 text-[10px] font-semibold text-white shadow-sm">
-              Start
-            </div>
-          </AdvancedMarker>
-        )}
-
-        {/* Active GPX finish marker for non-loop routes */}
-        {endPoint && (
-          <AdvancedMarker
-            position={{ lat: endPoint.lat, lng: endPoint.lng }}
-            zIndex={41}
-            title="Route finish"
-          >
-            <div className="flex h-6 items-center gap-1 rounded-full border-2 border-white bg-[#17201B] px-2 text-[10px] font-semibold text-white shadow-sm">
-              Finish
-            </div>
-          </AdvancedMarker>
-        )}
-
-        {/* Active GPX waypoints */}
-        {activeWaypoints.map((wp, idx) => (
-          <AdvancedMarker
-            key={`${wp.name}-${idx}`}
-            position={{ lat: wp.lat, lng: wp.lng }}
-            zIndex={40}
-            title={wp.ele ? `${wp.name} (${formatElevation(wp.ele, unit)})` : wp.name}
-          >
-            <div className="flex items-center gap-1 rounded-md border border-white bg-[#B4691E] px-1.5 py-0.5 text-[10px] font-medium text-white shadow-sm">
-              <span className="max-w-[96px] truncate">{wp.name}</span>
-            </div>
-          </AdvancedMarker>
-        ))}
-
-        {/* Elevation scrub marker */}
-        {hoveredPoint && (
-          <AdvancedMarker
-            position={{ lat: hoveredPoint.lat, lng: hoveredPoint.lng }}
-            zIndex={70}
-            title={`${formatDistance(hoveredPoint.distKm, unit)}${
-              hoveredPoint.ele !== undefined ? ` · ${formatElevation(hoveredPoint.ele, unit)}` : ''
-            }`}
-          >
-            <div className="h-4 w-4 rounded-full border-[2.5px] border-white bg-[#B4691E] shadow-md" />
-          </AdvancedMarker>
-        )}
-      </GoogleMap>
+      <div ref={containerRef} className="h-full w-full" />
 
       {/* Clean Map Layer & Fit Controls */}
-      <div className="absolute top-3 right-3 flex items-center gap-2">
+      <div className="pointer-events-auto absolute top-3 right-3 z-[500] flex items-center gap-2">
         <div
           className="flex items-center rounded-lg border border-[#D8DDD5] bg-white/95 p-0.5 shadow-xs backdrop-blur-sm"
           role="group"
@@ -766,14 +568,20 @@ export function RouteMap({
             <button
               key={layer}
               type="button"
-              onClick={() => setMapTypeId(layer)}
+              onClick={() => setMapLayer(layer)}
               className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize transition-colors whitespace-nowrap shrink-0 ${
-                mapTypeId === layer
+                mapLayer === layer
                   ? 'bg-[#1F5A3F] text-white'
                   : 'text-[#526058] hover:text-[#17201B]'
               }`}
             >
-              {compactControls && layer === 'hybrid' ? 'Sat' : layer === 'hybrid' ? 'Satellite' : layer === 'roadmap' ? 'Map' : 'Terrain'}
+              {compactControls && layer === 'hybrid'
+                ? 'Sat'
+                : layer === 'hybrid'
+                  ? 'Satellite'
+                  : layer === 'roadmap'
+                    ? 'Map'
+                    : 'Terrain'}
             </button>
           ))}
         </div>
@@ -781,7 +589,7 @@ export function RouteMap({
         {boundsPoints.length > 0 && (
           <button
             type="button"
-            onClick={() => fitFnRef.current?.()}
+            onClick={fitNow}
             className="flex h-8 items-center gap-1 rounded-lg border border-[#D8DDD5] bg-white/95 px-2.5 text-xs font-medium text-[#17201B] shadow-xs transition-colors hover:bg-white whitespace-nowrap shrink-0"
             title="Fit route in view"
           >
@@ -792,7 +600,7 @@ export function RouteMap({
       </div>
 
       {pickable && (
-        <div className="pointer-events-none absolute bottom-3 left-3 flex items-center gap-1.5 rounded-lg border border-[#D8DDD5] bg-white/95 px-2.5 py-1.5 text-xs text-[#17201B] shadow-xs">
+        <div className="pointer-events-none absolute bottom-3 left-3 z-[450] flex items-center gap-1.5 rounded-lg border border-[#D8DDD5] bg-white/95 px-2.5 py-1.5 text-xs text-[#17201B] shadow-xs">
           <Layers className="h-3.5 w-3.5 text-[#1F5A3F]" />
           <span>Click anywhere on the map to move the start pin</span>
         </div>

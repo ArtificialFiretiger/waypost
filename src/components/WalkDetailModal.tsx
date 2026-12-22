@@ -37,7 +37,6 @@ interface WalkDetailModalProps {
   currentMemberId?: string | null;
   isSignedIn: boolean;
   unit: 'km' | 'mi';
-  apiAvailable: boolean;
   canManage: boolean;
   isAdmin: boolean;
   onClose: () => void;
@@ -73,7 +72,6 @@ export function WalkDetailModal({
   currentMemberId,
   isSignedIn,
   unit,
-  apiAvailable,
   canManage,
   isAdmin,
   onClose,
@@ -482,7 +480,6 @@ export function WalkDetailModal({
                 hoveredPointIndex={hoveredIdx}
                 heightClassName="h-[300px]"
                 unit={unit}
-                apiAvailable={apiAvailable}
                 defaultCenter={walk.coordinates}
                 defaultZoom={12}
                 compactControls
