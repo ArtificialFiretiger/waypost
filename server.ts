@@ -53,6 +53,38 @@ interface GpxRoute {
   isSample?: boolean;
 }
 
+export type WalkStatus = 'scheduled' | 'cancelled';
+
+interface WalkComment {
+  id: string;
+  authorName: string;
+  authorId?: string;
+  isAdmin?: boolean;
+  body: string;
+  createdAt: string;
+}
+
+interface WalkChangeItem {
+  field: string;
+  label: string;
+  from: string;
+  to: string;
+}
+
+interface WalkHistoryEntry {
+  id: string;
+  type: 'created' | 'edited' | 'status';
+  actorName: string;
+  actorId?: string;
+  isAdmin?: boolean;
+  at: string;
+  summary: string;
+  note?: string;
+  changes?: WalkChangeItem[];
+  notifiedCount?: number;
+  emailRequested?: boolean;
+}
+
 interface Walk {
   id: string;
   title: string;
@@ -69,9 +101,15 @@ interface Walk {
   description: string;
   routeId?: string;
   interestedMembers: string[];
+  comments?: WalkComment[];
+  history?: WalkHistoryEntry[];
   coverImage?: string;
   createdBy: string;
+  createdById?: string;
   createdAt: string;
+  status?: WalkStatus;
+  statusNote?: string;
+  statusUpdatedAt?: string;
   isSample?: boolean;
 }
 
@@ -509,10 +547,17 @@ function ensureDataFiles(): void {
 
 ensureDataFiles();
 
-// --- Admin authentication (scrypt + in-memory Bearer sessions) ---
+// --- Role-based authentication (admin scrypt + member email/ID, in-memory Bearer sessions) ---
+
+interface SessionInfo {
+  role: 'admin' | 'member';
+  memberId?: string;
+  memberName?: string;
+  expiresAt: number;
+}
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-const sessions = new Map<string, number>();
+const sessions = new Map<string, SessionInfo>();
 
 function getEnvPasscode(): string {
   return (process.env.ADMIN_PASSCODE ?? '').trim();
@@ -537,24 +582,32 @@ function verifySecretEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function issueSession(): string {
+function issueSession(role: 'admin' | 'member' = 'admin', member?: { id: string; name: string }): string {
   const token = crypto.randomBytes(32).toString('hex');
-  sessions.set(token, Date.now() + SESSION_TTL_MS);
+  sessions.set(token, {
+    role,
+    ...(member ? { memberId: member.id, memberName: member.name } : {}),
+    expiresAt: Date.now() + SESSION_TTL_MS,
+  });
   return token;
 }
 
-function isTokenValid(req: Request): boolean {
+function getSessionFromReq(req: Request): SessionInfo | null {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) return false;
+  if (!header || !header.startsWith('Bearer ')) return null;
   const token = header.slice('Bearer '.length).trim();
-  if (!token) return false;
-  const exp = sessions.get(token);
-  if (!exp) return false;
-  if (Date.now() > exp) {
+  if (!token) return null;
+  const info = sessions.get(token);
+  if (!info) return null;
+  if (Date.now() > info.expiresAt) {
     sessions.delete(token);
-    return false;
+    return null;
   }
-  return true;
+  return info;
+}
+
+function isTokenValid(req: Request): boolean {
+  return getSessionFromReq(req)?.role === 'admin';
 }
 
 function requireAdmin(req: Request, res: Response, next: NextFunction): void {
@@ -563,6 +616,225 @@ function requireAdmin(req: Request, res: Response, next: NextFunction): void {
     return;
   }
   next();
+}
+
+function canManageWalk(actor: SessionInfo, walk: Walk): boolean {
+  if (actor.role === 'admin') return true;
+  if (actor.role !== 'member') return false;
+  if (walk.createdById && actor.memberId && walk.createdById === actor.memberId) return true;
+  const actorName = (actor.memberName ?? '').trim().toLowerCase();
+  if (!actorName) return false;
+  return (
+    walk.createdBy.trim().toLowerCase() === actorName ||
+    walk.leader.trim().toLowerCase() === actorName
+  );
+}
+
+function normalizeWalk(walk: Walk): Walk {
+  return {
+    ...walk,
+    status: walk.status === 'cancelled' ? 'cancelled' : 'scheduled',
+    comments: Array.isArray(walk.comments) ? walk.comments : [],
+    history: Array.isArray(walk.history) ? walk.history : [],
+  };
+}
+
+function cleanCommentBody(value: unknown, maxLen = 1000): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/[\x00-\x09\x0B-\x1F\x7F]/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function stripHeaderBreaks(val: string): string {
+  return val.replace(/[\r\n\0]+/g, ' ').trim();
+}
+
+function truncateChangeVal(val: string, maxLen = 120): string {
+  const cleaned = val.trim();
+  if (!cleaned) return '(none)';
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+}
+
+function computeWalkChanges(prev: Walk, next: Walk, routes: GpxRoute[]): WalkChangeItem[] {
+  const changes: WalkChangeItem[] = [];
+  const routeName = (id?: string) => {
+    if (!id) return '(none)';
+    const found = routes.find((r) => r.id === id);
+    return found ? found.name : id;
+  };
+  const pushIfChanged = (field: string, label: string, fromVal: string, toVal: string) => {
+    if (fromVal !== toVal) {
+      changes.push({
+        field,
+        label,
+        from: truncateChangeVal(fromVal),
+        to: truncateChangeVal(toVal),
+      });
+    }
+  };
+
+  const prevStatus: WalkStatus = prev.status === 'cancelled' ? 'cancelled' : 'scheduled';
+  const nextStatus: WalkStatus = next.status === 'cancelled' ? 'cancelled' : 'scheduled';
+  pushIfChanged('status', 'Status', prevStatus, nextStatus);
+  pushIfChanged('title', 'Title', prev.title, next.title);
+  pushIfChanged('date', 'Date', prev.date, next.date);
+  pushIfChanged('time', 'Start time', prev.time, next.time);
+  pushIfChanged('leader', 'Leader', prev.leader, next.leader);
+  pushIfChanged('difficulty', 'Difficulty', prev.difficulty, next.difficulty);
+  pushIfChanged('locationName', 'Location', prev.locationName, next.locationName);
+  pushIfChanged('meetingPoint', 'Meeting point', prev.meetingPoint ?? '', next.meetingPoint ?? '');
+
+  if (
+    Math.abs(prev.coordinates.lat - next.coordinates.lat) > 0.00001 ||
+    Math.abs(prev.coordinates.lng - next.coordinates.lng) > 0.00001
+  ) {
+    pushIfChanged(
+      'coordinates',
+      'Start pin',
+      `${prev.coordinates.lat.toFixed(5)}, ${prev.coordinates.lng.toFixed(5)}`,
+      `${next.coordinates.lat.toFixed(5)}, ${next.coordinates.lng.toFixed(5)}`
+    );
+  }
+
+  if (prev.distanceKm !== next.distanceKm) {
+    pushIfChanged('distanceKm', 'Distance', `${prev.distanceKm} km`, `${next.distanceKm} km`);
+  }
+  if (prev.elevationGainM !== next.elevationGainM) {
+    pushIfChanged('elevationGainM', 'Elevation gain', `${prev.elevationGainM} m`, `${next.elevationGainM} m`);
+  }
+  pushIfChanged('description', 'Description', prev.description ?? '', next.description ?? '');
+  pushIfChanged('routeId', 'GPX route', routeName(prev.routeId), routeName(next.routeId));
+  pushIfChanged('statusNote', 'Status note', prev.statusNote ?? '', next.statusNote ?? '');
+
+  return changes;
+}
+
+function buildWalkHistoryEntry(
+  actor: SessionInfo,
+  type: 'created' | 'edited' | 'status',
+  summary: string,
+  options?: {
+    note?: string;
+    changes?: WalkChangeItem[];
+    notifiedCount?: number;
+    emailRequested?: boolean;
+  }
+): WalkHistoryEntry {
+  const actorName = actor.role === 'admin' ? 'Admin' : (actor.memberName ?? '').trim() || 'Member';
+  return {
+    id: `hist-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+    type,
+    actorName,
+    ...(actor.role === 'member' && actor.memberId ? { actorId: actor.memberId } : {}),
+    ...(actor.role === 'admin' ? { isAdmin: true } : {}),
+    at: new Date().toISOString(),
+    summary,
+    ...(options?.note ? { note: options.note } : {}),
+    ...(options?.changes && options.changes.length > 0 ? { changes: options.changes } : {}),
+    ...(typeof options?.notifiedCount === 'number' && options.notifiedCount > 0
+      ? { notifiedCount: options.notifiedCount }
+      : {}),
+    ...(options?.emailRequested ? { emailRequested: true } : {}),
+  };
+}
+
+function buildInterestedEmailNotification(
+  walk: Walk,
+  actor: SessionInfo,
+  note: string,
+  changes: WalkChangeItem[] = []
+): {
+  requested: true;
+  recipientCount: number;
+  sentCount: number;
+  skippedNames: string[];
+  method: 'none' | 'unavailable';
+  message: string;
+  mailtoHref?: string;
+} {
+  const members = readJsonFile<Member[]>('members.json', []);
+  const byName = new Map<string, string>();
+  for (const m of members) {
+    const safeEmail = stripHeaderBreaks(m.email).toLowerCase();
+    if (EMAIL_RE.test(safeEmail)) {
+      byName.set(m.name.trim().toLowerCase(), safeEmail);
+    }
+  }
+
+  const emails: string[] = [];
+  const skippedNames: string[] = [];
+  for (const name of walk.interestedMembers) {
+    const found = byName.get(name.trim().toLowerCase());
+    if (found) {
+      if (!emails.includes(found)) emails.push(found);
+    } else {
+      skippedNames.push(name);
+    }
+  }
+
+  if (emails.length === 0) {
+    return {
+      requested: true,
+      recipientCount: 0,
+      sentCount: 0,
+      skippedNames,
+      method: 'none',
+      message: 'No matching member email addresses were found for the interested walkers.',
+    };
+  }
+
+  const statusChanged = changes.some((c) => c.field === 'status');
+  const statusLabel = walk.status === 'cancelled' ? 'CANCELLED' : 'SCHEDULED';
+  const subject = statusChanged
+    ? stripHeaderBreaks(`Waypost update: ${walk.title} is now ${statusLabel}`)
+    : stripHeaderBreaks(`Waypost update: Changes to "${walk.title}"`);
+
+  const changeLines =
+    changes.length > 0
+      ? [
+          ``,
+          `What changed:`,
+          ...changes.map((c) => `- ${c.label}: ${c.from} -> ${c.to}`),
+        ]
+      : [];
+
+  const lines = [
+    `Hi everyone,`,
+    ``,
+    statusChanged
+      ? `The walk "${walk.title}" on ${walk.date} at ${walk.time} (Leader: ${walk.leader}) is now marked as ${statusLabel}.`
+      : `Details for the walk "${walk.title}" on ${walk.date} at ${walk.time} (Leader: ${walk.leader}) have been updated.`,
+    `Status: ${statusLabel}`,
+    `Meeting point: ${walk.locationName}${walk.meetingPoint ? ` — ${walk.meetingPoint}` : ''}`,
+    ...changeLines,
+    ...(note ? [``, `Note: ${note}`] : []),
+    ``,
+    `— Waypost Walking Group`,
+  ];
+  const bodyText = lines.join('\n');
+
+  // Only include mailto draft for admins to keep member email addresses private from other members.
+  const mailtoHref =
+    actor.role === 'admin'
+      ? `mailto:?bcc=${encodeURIComponent(emails.join(','))}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(bodyText)}`
+      : undefined;
+
+  return {
+    requested: true,
+    recipientCount: emails.length,
+    sentCount: 0,
+    skippedNames,
+    method: 'unavailable',
+    message:
+      actor.role === 'admin'
+        ? `Saved. Preview server cannot send SMTP email directly (${emails.length} recipient${emails.length === 1 ? '' : 's'} matched). On your PHP host, php/api.php sends BCC emails automatically — or open a draft in your email app.`
+        : `Saved. Preview server cannot send email directly; on your PHP host, php/api.php emails interested walkers automatically.`,
+    ...(mailtoHref ? { mailtoHref } : {}),
+  };
 }
 
 // --- Input sanitization & validators ---
@@ -604,8 +876,10 @@ function sanitizeWalkPayload(body: unknown, existingId?: string): Walk | null {
     return null;
   }
 
-  const distanceKm = Math.max(0.1, Math.min(500, Number(obj.distanceKm) || 5));
-  const elevationGainM = Math.max(0, Math.min(15000, Math.round(Number(obj.elevationGainM) || 0)));
+  const rawDist = Number(obj.distanceKm);
+  const distanceKm = Number.isFinite(rawDist) && rawDist >= 0 ? rawDist : 5;
+  const rawEle = Number(obj.elevationGainM);
+  const elevationGainM = Number.isFinite(rawEle) && rawEle >= 0 ? rawEle : 0;
   const estimatedMinutes = Math.max(
     15,
     Math.min(1440, Math.round(Number(obj.estimatedMinutes) || (distanceKm / 5 + elevationGainM / 600) * 60))
@@ -620,6 +894,11 @@ function sanitizeWalkPayload(body: unknown, existingId?: string): Walk | null {
   const id = idCandidate && ID_RE.test(idCandidate) ? idCandidate : `walk-${Date.now()}`;
   const routeIdRaw = cleanString(obj.routeId, 48);
 
+  const status: WalkStatus = obj.status === 'cancelled' ? 'cancelled' : 'scheduled';
+  const statusNote = cleanString(obj.statusNote, 400);
+  const statusUpdatedAt = cleanString(obj.statusUpdatedAt, 40);
+  const createdById = cleanString(obj.createdById, 48);
+
   return {
     id,
     title,
@@ -630,7 +909,7 @@ function sanitizeWalkPayload(body: unknown, existingId?: string): Walk | null {
     meetingPoint: cleanString(obj.meetingPoint, 240),
     coordinates: { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) },
     difficulty: sanitizeDifficulty(obj.difficulty),
-    distanceKm: Math.round(distanceKm * 100) / 100,
+    distanceKm,
     elevationGainM,
     estimatedMinutes,
     description: cleanString(obj.description, 1000),
@@ -638,7 +917,11 @@ function sanitizeWalkPayload(body: unknown, existingId?: string): Walk | null {
     interestedMembers,
     ...(sanitizeCoverImage(obj.coverImage) ? { coverImage: sanitizeCoverImage(obj.coverImage) } : {}),
     createdBy: cleanString(obj.createdBy, 80) || leader,
+    ...(createdById && ID_RE.test(createdById) ? { createdById } : {}),
     createdAt: cleanString(obj.createdAt, 40) || new Date().toISOString(),
+    status,
+    ...(statusNote ? { statusNote } : {}),
+    ...(statusUpdatedAt ? { statusUpdatedAt } : {}),
   };
 }
 
@@ -703,8 +986,11 @@ function sanitizeRoutePayload(body: unknown): GpxRoute | null {
 
   const idCandidate = cleanString(obj.id, 48);
   const id = idCandidate && ID_RE.test(idCandidate) ? idCandidate : `route-${Date.now()}`;
-  const distanceKm = Math.max(0.1, Math.min(500, Number(obj.distanceKm) || points[points.length - 1].distKm || 1));
-  const elevationGainM = Math.max(0, Math.min(15000, Math.round(Number(obj.elevationGainM) || 0)));
+  const rawDist = Number(obj.distanceKm);
+  const distanceKm =
+    Number.isFinite(rawDist) && rawDist >= 0 ? rawDist : points[points.length - 1].distKm || 1;
+  const rawEle = Number(obj.elevationGainM);
+  const elevationGainM = Number.isFinite(rawEle) && rawEle >= 0 ? rawEle : 0;
   const elevationLossM = Math.max(0, Math.min(15000, Math.round(Number(obj.elevationLossM) || 0)));
 
   return {
@@ -718,7 +1004,7 @@ function sanitizeRoutePayload(body: unknown): GpxRoute | null {
     sourceFileName: cleanString(obj.sourceFileName, 120) || 'uploaded-route.gpx',
     points,
     waypoints,
-    distanceKm: Math.round(distanceKm * 100) / 100,
+    distanceKm,
     elevationGainM,
     elevationLossM,
     minElevationM:
@@ -736,6 +1022,657 @@ function sanitizeRoutePayload(body: unknown): GpxRoute | null {
   };
 }
 
+// --- External GPX Search & Import (allowlisted keyless sources) ---
+
+type ExternalProvider = 'waymarked-trails' | 'osm-traces' | 'visugpx' | 'hiking-republic' | 'overpass' | 'club';
+
+interface RawTrackPoint {
+  lat: number;
+  lng: number;
+  ele?: number;
+}
+
+interface OsmCachedTrace {
+  id: string;
+  name: string;
+  description: string;
+  points: RawTrackPoint[];
+  distanceKm: number;
+  elevationGainM: number;
+  isLoop: boolean;
+  expiresAt: number;
+}
+
+interface HikingRepublicItem {
+  id: string;
+  name: string;
+  region: string;
+  from: string;
+  to: string;
+  teaser: string;
+  loop: boolean;
+  km: number;
+  ascent: number | null;
+  start: { lat: number; lng: number } | null;
+  gpx: string;
+  url: string;
+}
+
+interface WmtCachedDetail {
+  id: string;
+  name: string;
+  description: string;
+  group: string;
+  linearOverride: boolean | undefined;
+  distanceKm: number | null;
+  points: RawTrackPoint[];
+  expiresAt: number;
+}
+
+const ALLOWED_GPX_HOSTS = new Set([
+  'hiking.waymarkedtrails.org',
+  'api.openstreetmap.org',
+  'www.visugpx.com',
+  'hikingrepublic.org',
+  'overpass-api.de',
+  'api.opentopodata.org',
+]);
+
+const VISUGPX_FETCH_HEADERS = {
+  userAgent:
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  referer: 'https://www.visugpx.com/bibliotheque/',
+};
+
+const OSM_TRACE_CACHE_TTL_MS = 20 * 60 * 1000;
+const WMT_DETAIL_CACHE_TTL_MS = 30 * 60 * 1000;
+const HIKING_REPUBLIC_TTL_MS = 30 * 60 * 1000;
+const osmTraceCache = new Map<string, OsmCachedTrace>();
+const wmtDetailCache = new Map<string, WmtCachedDetail>();
+let hikingRepublicCache: { items: HikingRepublicItem[]; expiresAt: number } | null = null;
+
+function pruneOsmTraceCache(): void {
+  const now = Date.now();
+  for (const [k, v] of osmTraceCache.entries()) {
+    if (v.expiresAt <= now) osmTraceCache.delete(k);
+  }
+  while (osmTraceCache.size > 160) {
+    const oldest = osmTraceCache.keys().next().value;
+    if (!oldest) break;
+    osmTraceCache.delete(oldest);
+  }
+}
+
+function pruneWmtDetailCache(): void {
+  const now = Date.now();
+  for (const [k, v] of wmtDetailCache.entries()) {
+    if (v.expiresAt <= now) wmtDetailCache.delete(k);
+  }
+  while (wmtDetailCache.size > 250) {
+    const oldest = wmtDetailCache.keys().next().value;
+    if (!oldest) break;
+    wmtDetailCache.delete(oldest);
+  }
+}
+
+function minDistanceToTrackKm(
+  points: ReadonlyArray<{ lat: number; lng: number }>,
+  targetLat: number,
+  targetLng: number
+): { distKm: number; closestPt: { lat: number; lng: number } } | null {
+  if (!points || points.length === 0) return null;
+  const step = Math.max(1, Math.floor(points.length / 80));
+  let bestDist = Infinity;
+  let bestPt = { lat: points[0].lat, lng: points[0].lng };
+  for (let i = 0; i < points.length; i += step) {
+    const pt = points[i];
+    const d = haversineKm(targetLat, targetLng, pt.lat, pt.lng);
+    if (d < bestDist) {
+      bestDist = d;
+      bestPt = { lat: pt.lat, lng: pt.lng };
+    }
+  }
+  const last = points[points.length - 1];
+  const dLast = haversineKm(targetLat, targetLng, last.lat, last.lng);
+  if (dLast < bestDist) {
+    bestDist = dLast;
+    bestPt = { lat: last.lat, lng: last.lng };
+  }
+  return { distKm: bestDist, closestPt: bestPt };
+}
+
+async function fetchAllowlistedText(
+  rawUrl: string,
+  options: {
+    method?: 'GET' | 'POST';
+    body?: string;
+    contentType?: string;
+    timeoutMs?: number;
+    accept?: string;
+    userAgent?: string;
+    referer?: string;
+  } = {}
+): Promise<string> {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== 'https:' || !ALLOWED_GPX_HOSTS.has(parsed.hostname)) {
+    throw new Error('Disallowed external host');
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 6000);
+  try {
+    const headers: Record<string, string> = {
+      'User-Agent':
+        options.userAgent ?? 'WaypostWalkingClub/1.0 (+https://artificialfiretiger.com/waypost)',
+      Accept: options.accept ?? 'application/json, application/gpx+xml, application/xml, text/xml;q=0.9',
+    };
+    if (options.contentType) {
+      headers['Content-Type'] = options.contentType;
+    }
+    if (options.referer) {
+      headers.Referer = options.referer;
+    }
+    const res = await fetch(parsed.toString(), {
+      method: options.method ?? 'GET',
+      body: options.body,
+      headers,
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const text = await res.text();
+    if (text.length > 2_500_000) {
+      throw new Error('External route response too large');
+    }
+    return text;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchAllowlistedJson<T>(
+  rawUrl: string,
+  options: {
+    method?: 'GET' | 'POST';
+    body?: string;
+    contentType?: string;
+    timeoutMs?: number;
+    userAgent?: string;
+    referer?: string;
+  } = {}
+): Promise<T> {
+  const raw = await fetchAllowlistedText(rawUrl, { ...options, accept: 'application/json, */*;q=0.8' });
+  return JSON.parse(raw) as T;
+}
+
+const MERCATOR_RADIUS = 6378137;
+
+function lonLatToMercator(lng: number, lat: number): [number, number] {
+  const clampedLat = Math.max(-85.05112878, Math.min(85.05112878, lat));
+  const x = ((lng * Math.PI) / 180) * MERCATOR_RADIUS;
+  const latRad = (clampedLat * Math.PI) / 180;
+  const y = Math.log(Math.tan(Math.PI / 4 + latRad / 2)) * MERCATOR_RADIUS;
+  return [x, y];
+}
+
+function mercatorToLonLat(x: number, y: number): { lat: number; lng: number } {
+  const lng = (x / MERCATOR_RADIUS) * (180 / Math.PI);
+  const lat = (2 * Math.atan(Math.exp(y / MERCATOR_RADIUS)) - Math.PI / 2) * (180 / Math.PI);
+  return { lat, lng };
+}
+
+function decodeXmlEntities(str: string): string {
+  return str
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .trim();
+}
+
+function extractXmlTag(block: string, tag: string): string {
+  const m = block.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'i'));
+  return m ? decodeXmlEntities(m[1]).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+}
+
+function parseXmlAttrPoints(block: string, tag: 'trkpt' | 'rtept' | 'wpt'): Array<RawTrackPoint & { name?: string; desc?: string }> {
+  const out: Array<RawTrackPoint & { name?: string; desc?: string }> = [];
+  const re = new RegExp(`<${tag}\\s+([^>]*?)(?:/>|>([\\s\\S]*?)</${tag}>)`, 'gi');
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(block)) !== null) {
+    const attrs = match[1];
+    const inner = match[2] ?? '';
+    const latM = attrs.match(/\blat\s*=\s*["']([^"']+)["']/i);
+    const lonM = attrs.match(/\blon\s*=\s*["']([^"']+)["']/i);
+    if (!latM || !lonM) continue;
+    const lat = Number.parseFloat(latM[1]);
+    const lng = Number.parseFloat(lonM[1]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      continue;
+    }
+    const eleStr = inner ? extractXmlTag(inner, 'ele') : '';
+    const eleNum = eleStr ? Number.parseFloat(eleStr) : NaN;
+    const pt: RawTrackPoint & { name?: string; desc?: string } = {
+      lat,
+      lng,
+      ...(Number.isFinite(eleNum) && eleNum > -500 && eleNum < 9000 ? { ele: eleNum } : {}),
+    };
+    if (tag === 'wpt' && inner) {
+      pt.name = extractXmlTag(inner, 'name').slice(0, 80) || 'Waypoint';
+      const d = extractXmlTag(inner, 'desc').slice(0, 200);
+      if (d) pt.desc = d;
+    }
+    out.push(pt);
+    if (out.length >= 12000) break;
+  }
+  return out;
+}
+
+function parseGpxXmlDocument(xml: string): {
+  tracks: Array<{ name: string; description: string; points: RawTrackPoint[] }>;
+  waypoints: GpxWaypoint[];
+  metaName: string;
+  metaDesc: string;
+} {
+  const metaMatch = xml.match(/<metadata\b[^>]*>([\s\S]*?)<\/metadata>/i);
+  const metaBlock = metaMatch ? metaMatch[1] : '';
+  const metaName = extractXmlTag(metaBlock, 'name');
+  const metaDesc = extractXmlTag(metaBlock, 'desc');
+
+  const tracks: Array<{ name: string; description: string; points: RawTrackPoint[] }> = [];
+  const trkRe = /<trk\b[^>]*>([\s\S]*?)<\/trk>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = trkRe.exec(xml)) !== null) {
+    const trkBlock = m[1];
+    const pts = parseXmlAttrPoints(trkBlock, 'trkpt');
+    if (pts.length >= 2) {
+      tracks.push({
+        name: extractXmlTag(trkBlock, 'name'),
+        description: extractXmlTag(trkBlock, 'desc'),
+        points: pts.map(({ lat, lng, ele }) => ({ lat, lng, ...(ele !== undefined ? { ele } : {}) })),
+      });
+    }
+    if (tracks.length >= 40) break;
+  }
+
+  if (tracks.length === 0) {
+    const rteRe = /<rte\b[^>]*>([\s\S]*?)<\/rte>/gi;
+    while ((m = rteRe.exec(xml)) !== null) {
+      const rteBlock = m[1];
+      const pts = parseXmlAttrPoints(rteBlock, 'rtept');
+      if (pts.length >= 2) {
+        tracks.push({
+          name: extractXmlTag(rteBlock, 'name'),
+          description: extractXmlTag(rteBlock, 'desc'),
+          points: pts.map(({ lat, lng, ele }) => ({ lat, lng, ...(ele !== undefined ? { ele } : {}) })),
+        });
+      }
+      if (tracks.length >= 20) break;
+    }
+  }
+
+  const waypoints: GpxWaypoint[] = parseXmlAttrPoints(xml, 'wpt')
+    .slice(0, 40)
+    .map((w) => ({
+      lat: Math.round(w.lat * 1e6) / 1e6,
+      lng: Math.round(w.lng * 1e6) / 1e6,
+      name: w.name || 'Waypoint',
+      ...(w.desc ? { desc: w.desc } : {}),
+      ...(w.ele !== undefined ? { ele: Math.round(w.ele) } : {}),
+    }));
+
+  return { tracks, waypoints, metaName, metaDesc };
+}
+
+function perpendicularDistanceServer(
+  pt: { lat: number; lng: number },
+  start: { lat: number; lng: number },
+  end: { lat: number; lng: number }
+): number {
+  const dx = end.lng - start.lng;
+  const dy = end.lat - start.lat;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(pt.lng - start.lng, pt.lat - start.lat);
+  const t = Math.max(0, Math.min(1, ((pt.lng - start.lng) * dx + (pt.lat - start.lat) * dy) / lenSq));
+  return Math.hypot(pt.lng - (start.lng + t * dx), pt.lat - (start.lat + t * dy));
+}
+
+function simplifyTrackServer<T extends { lat: number; lng: number }>(points: T[], maxPoints = 420): T[] {
+  if (points.length <= maxPoints) return points;
+  const step = points.length / maxPoints;
+  const result: T[] = [];
+  let lastIdx = -1;
+  for (let i = 0; i < points.length; i++) {
+    if (i === 0 || i === points.length - 1 || Math.floor(i / step) !== Math.floor(lastIdx / step)) {
+      result.push(points[i]);
+      lastIdx = i;
+    } else if (i > 0 && i < points.length - 1 && result.length > 0) {
+      const dist = perpendicularDistanceServer(
+        points[i],
+        result[result.length - 1],
+        points[Math.min(points.length - 1, i + 1)]
+      );
+      if (dist > 0.0012 && result.length < maxPoints + 40) {
+        result.push(points[i]);
+        lastIdx = i;
+      }
+    }
+  }
+  return result.slice(0, 560);
+}
+
+function inferDifficultyServer(distanceKm: number, elevationGainM: number): Difficulty {
+  const score = distanceKm + elevationGainM / 120;
+  if (score >= 16 || elevationGainM >= 650) return 'Strenuous';
+  if (score >= 8 || elevationGainM >= 250) return 'Moderate';
+  return 'Easy';
+}
+
+function computeTrackMetricsServer(rawPoints: RawTrackPoint[]): {
+  points: GpxPoint[];
+  distanceKm: number;
+  elevationGainM: number;
+  elevationLossM: number;
+  minElevationM: number | null;
+  maxElevationM: number | null;
+  estimatedMinutes: number;
+  isLoop: boolean;
+  bounds: GpxBounds;
+} {
+  let distKm = 0;
+  let gain = 0;
+  let loss = 0;
+  let minEle: number | null = null;
+  let maxEle: number | null = null;
+  let hasEle = false;
+  let prevSmoothedEle: number | undefined;
+  const withDist: GpxPoint[] = [];
+
+  for (let i = 0; i < rawPoints.length; i++) {
+    const pt = rawPoints[i];
+    if (i > 0) {
+      distKm += haversineKm(rawPoints[i - 1].lat, rawPoints[i - 1].lng, pt.lat, pt.lng);
+    }
+    let ele = pt.ele;
+    if (typeof ele === 'number' && Number.isFinite(ele)) {
+      hasEle = true;
+      ele = Math.round(ele * 10) / 10;
+      if (minEle === null || ele < minEle) minEle = ele;
+      if (maxEle === null || ele > maxEle) maxEle = ele;
+      if (prevSmoothedEle === undefined) {
+        prevSmoothedEle = ele;
+      } else {
+        const delta = ele - prevSmoothedEle;
+        if (Math.abs(delta) >= 2.5) {
+          if (delta > 0) gain += delta;
+          else loss += Math.abs(delta);
+          prevSmoothedEle = ele;
+        }
+      }
+    }
+    withDist.push({
+      lat: Math.round(pt.lat * 1e6) / 1e6,
+      lng: Math.round(pt.lng * 1e6) / 1e6,
+      ...(ele !== undefined ? { ele } : {}),
+      distKm: Math.round(distKm * 1000) / 1000,
+    });
+  }
+
+  const start = withDist[0];
+  const end = withDist[withDist.length - 1];
+  const gapKm = haversineKm(start.lat, start.lng, end.lat, end.lng);
+  const isLoop = withDist.length > 4 && gapKm < Math.max(0.35, distKm * 0.08);
+  const simplified = simplifyTrackServer(withDist, 420);
+
+  let north = -90;
+  let south = 90;
+  let east = -180;
+  let west = 180;
+  for (const p of simplified) {
+    if (p.lat > north) north = p.lat;
+    if (p.lat < south) south = p.lat;
+    if (p.lng > east) east = p.lng;
+    if (p.lng < west) west = p.lng;
+  }
+
+  const distanceKm = Math.round(distKm * 100) / 100;
+  const elevationGainM = hasEle ? Math.round(gain) : 0;
+  const elevationLossM = hasEle ? Math.round(loss) : 0;
+  const estimatedMinutes = Math.max(
+    15,
+    Math.round(((distanceKm / 5 + elevationGainM / 600) * 60) / 5) * 5
+  );
+
+  return {
+    points: simplified,
+    distanceKm,
+    elevationGainM,
+    elevationLossM,
+    minElevationM: minEle !== null ? Math.round(minEle) : null,
+    maxElevationM: maxEle !== null ? Math.round(maxEle) : null,
+    estimatedMinutes,
+    isLoop,
+    bounds: { north, south, east, west },
+  };
+}
+
+async function enrichPointsWithOpenTopoData(rawPoints: RawTrackPoint[]): Promise<RawTrackPoint[]> {
+  if (rawPoints.length < 2) return rawPoints;
+  const withEleCount = rawPoints.filter((p) => typeof p.ele === 'number' && Number.isFinite(p.ele)).length;
+  if (withEleCount >= Math.max(2, Math.floor(rawPoints.length * 0.2))) {
+    return rawPoints;
+  }
+
+  const maxSamples = 60;
+  const sampleIndices: number[] = [];
+  if (rawPoints.length <= maxSamples) {
+    for (let i = 0; i < rawPoints.length; i++) sampleIndices.push(i);
+  } else {
+    for (let k = 0; k < maxSamples; k++) {
+      const idx = Math.round((k * (rawPoints.length - 1)) / (maxSamples - 1));
+      if (sampleIndices[sampleIndices.length - 1] !== idx) sampleIndices.push(idx);
+    }
+  }
+
+  try {
+    const locations = sampleIndices
+      .map((idx) => `${rawPoints[idx].lat.toFixed(5)},${rawPoints[idx].lng.toFixed(5)}`)
+      .join('|');
+    const data = await fetchAllowlistedJson<{
+      status?: string;
+      results?: Array<{ elevation?: number | null }>;
+    }>(`https://api.opentopodata.org/v1/srtm90m?locations=${encodeURIComponent(locations)}`, {
+      timeoutMs: 4200,
+    });
+    const results = Array.isArray(data.results) ? data.results : [];
+    const sampledElevs: Array<{ idx: number; ele: number }> = [];
+    for (let k = 0; k < sampleIndices.length; k++) {
+      const ele = results[k]?.elevation;
+      if (typeof ele === 'number' && Number.isFinite(ele)) {
+        sampledElevs.push({ idx: sampleIndices[k], ele });
+      }
+    }
+    if (sampledElevs.length < 2) return rawPoints;
+
+    const enriched = rawPoints.map((pt) => ({ ...pt }));
+    for (let s = 0; s < sampledElevs.length; s++) {
+      const curr = sampledElevs[s];
+      enriched[curr.idx].ele = curr.ele;
+      if (s === 0 && curr.idx > 0) {
+        for (let i = 0; i < curr.idx; i++) enriched[i].ele = curr.ele;
+      }
+      if (s + 1 < sampledElevs.length) {
+        const next = sampledElevs[s + 1];
+        const span = next.idx - curr.idx;
+        for (let i = curr.idx + 1; i < next.idx; i++) {
+          const t = (i - curr.idx) / span;
+          enriched[i].ele = curr.ele + (next.ele - curr.ele) * t;
+        }
+      } else if (curr.idx < enriched.length - 1) {
+        for (let i = curr.idx + 1; i < enriched.length; i++) enriched[i].ele = curr.ele;
+      }
+    }
+    return enriched;
+  } catch {
+    return rawPoints;
+  }
+}
+
+function extractWaymarkedPoints(routeNode: unknown): RawTrackPoint[] {
+  const pts: RawTrackPoint[] = [];
+
+  const pushCoordList = (coords: unknown, reverse: boolean) => {
+    if (!Array.isArray(coords)) return;
+    const list = reverse ? [...coords].reverse() : coords;
+    for (const pair of list) {
+      if (!Array.isArray(pair) || pair.length < 2) continue;
+      const x = Number(pair[0]);
+      const y = Number(pair[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      const { lat, lng } = mercatorToLonLat(x, y);
+      if (lat < -90 || lat > 90 || lng < -180 || lng > 180) continue;
+      const prev = pts[pts.length - 1];
+      if (!prev || Math.abs(prev.lat - lat) > 1e-6 || Math.abs(prev.lng - lng) > 1e-6) {
+        pts.push({ lat, lng });
+      }
+    }
+  };
+
+  const walk = (node: unknown) => {
+    if (!node) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    if (typeof node !== 'object') return;
+    const obj = node as Record<string, unknown>;
+    const dir = obj.direction === -1;
+    const geom = obj.geometry as Record<string, unknown> | undefined;
+    if (geom && geom.type === 'LineString' && Array.isArray(geom.coordinates)) {
+      pushCoordList(geom.coordinates, dir);
+    } else if (geom && geom.type === 'MultiLineString' && Array.isArray(geom.coordinates)) {
+      const lines = dir ? [...geom.coordinates].reverse() : geom.coordinates;
+      for (const line of lines) pushCoordList(line, dir);
+    }
+    if (Array.isArray(obj.ways)) walk(obj.ways);
+    if (Array.isArray(obj.main)) walk(obj.main);
+    if (Array.isArray(obj.branches)) walk(obj.branches);
+    if (Array.isArray(obj.subroutes)) walk(obj.subroutes);
+  };
+
+  walk(routeNode);
+  return pts;
+}
+
+function stitchWaySegments(segments: Array<RawTrackPoint[]>): RawTrackPoint[] {
+  const remaining = segments.filter((seg) => seg.length >= 2);
+  if (remaining.length === 0) return [];
+  const merged: RawTrackPoint[] = [...remaining.shift()!];
+
+  while (remaining.length > 0 && merged.length < 25000) {
+    const head = merged[0];
+    const tail = merged[merged.length - 1];
+    let bestIdx = 0;
+    let bestMode: 'append-fwd' | 'append-rev' | 'prepend-fwd' | 'prepend-rev' = 'append-fwd';
+    let bestDist = Infinity;
+
+    for (let i = 0; i < remaining.length; i++) {
+      const seg = remaining[i];
+      const sStart = seg[0];
+      const sEnd = seg[seg.length - 1];
+      const d1 = haversineKm(tail.lat, tail.lng, sStart.lat, sStart.lng);
+      if (d1 < bestDist) {
+        bestDist = d1;
+        bestIdx = i;
+        bestMode = 'append-fwd';
+      }
+      const d2 = haversineKm(tail.lat, tail.lng, sEnd.lat, sEnd.lng);
+      if (d2 < bestDist) {
+        bestDist = d2;
+        bestIdx = i;
+        bestMode = 'append-rev';
+      }
+      const d3 = haversineKm(sEnd.lat, sEnd.lng, head.lat, head.lng);
+      if (d3 < bestDist) {
+        bestDist = d3;
+        bestIdx = i;
+        bestMode = 'prepend-fwd';
+      }
+      const d4 = haversineKm(sStart.lat, sStart.lng, head.lat, head.lng);
+      if (d4 < bestDist) {
+        bestDist = d4;
+        bestIdx = i;
+        bestMode = 'prepend-rev';
+      }
+    }
+
+    const [chosen] = remaining.splice(bestIdx, 1);
+    if (bestMode === 'append-fwd') {
+      merged.push(...chosen);
+    } else if (bestMode === 'append-rev') {
+      merged.push(...[...chosen].reverse());
+    } else if (bestMode === 'prepend-fwd') {
+      merged.unshift(...chosen);
+    } else {
+      merged.unshift(...[...chosen].reverse());
+    }
+  }
+  return merged;
+}
+
+async function getHikingRepublicHikes(): Promise<HikingRepublicItem[]> {
+  if (hikingRepublicCache && hikingRepublicCache.expiresAt > Date.now()) {
+    return hikingRepublicCache.items;
+  }
+  const raw = await fetchAllowlistedJson<Array<Record<string, unknown>>>(
+    'https://hikingrepublic.org/api/hikes.json',
+    { timeoutMs: 5000 }
+  );
+  const items: HikingRepublicItem[] = [];
+  for (const row of Array.isArray(raw) ? raw : []) {
+    const id = cleanString(row.id, 64);
+    const name = cleanString(row.name, 120);
+    const gpx = cleanString(row.gpx, 240);
+    if (!id || !/^[a-zA-Z0-9_-]{1,64}$/.test(id) || !name) continue;
+    if (!gpx.startsWith('https://hikingrepublic.org/gpx/')) continue;
+    const startObj = (row.start && typeof row.start === 'object' ? row.start : null) as Record<
+      string,
+      unknown
+    > | null;
+    const startLat = startObj ? Number(startObj.lat) : NaN;
+    const startLng = startObj ? Number(startObj.lon ?? startObj.lng) : NaN;
+    const start =
+      Number.isFinite(startLat) && Number.isFinite(startLng)
+        ? { lat: startLat, lng: startLng }
+        : null;
+    const km = Number(row.km);
+    const ascent = Number(row.ascent);
+    const rawUrl = cleanString(row.url, 240);
+    items.push({
+      id,
+      name,
+      region: cleanString(row.region, 100),
+      from: cleanString(row.from, 80),
+      to: cleanString(row.to, 80),
+      teaser: cleanString(row.teaser, 300),
+      loop: Boolean(row.loop),
+      km: Number.isFinite(km) && km > 0 ? Math.round(km * 10) / 10 : 0,
+      ascent: Number.isFinite(ascent) && ascent >= 0 ? Math.round(ascent) : null,
+      start,
+      gpx,
+      url: rawUrl.startsWith('https://hikingrepublic.org/')
+        ? rawUrl
+        : `https://hikingrepublic.org/`,
+    });
+  }
+  hikingRepublicCache = { items, expiresAt: Date.now() + HIKING_REPUBLIC_TTL_MS };
+  return items;
+}
+
 // --- Express App ---
 
 async function startServer() {
@@ -745,7 +1682,7 @@ async function startServer() {
 
   // Health & bootstrap (public member fields exclude emails)
   app.get('/api/bootstrap', (_req, res) => {
-    const walks = readJsonFile<Walk[]>('walks.json', []);
+    const walks = readJsonFile<Walk[]>('walks.json', []).map(normalizeWalk);
     const routes = readJsonFile<GpxRoute[]>('routes.json', []);
     const members = readJsonFile<Member[]>('members.json', []);
     res.json({
@@ -756,27 +1693,92 @@ async function startServer() {
     });
   });
 
+  // --- Member login (email + member ID) ---
+  app.post('/api/auth/login', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const email = cleanString(body.email, 140).toLowerCase();
+    const id = cleanString(body.id, 48);
+    if (!EMAIL_RE.test(email) || !id) {
+      res.status(400).json({ error: 'Please enter both your email address and member ID.' });
+      return;
+    }
+    const members = readJsonFile<Member[]>('members.json', []);
+    let matched: Member | null = null;
+    for (const m of members) {
+      const emailMatch = verifySecretEqual(m.email.trim().toLowerCase(), email);
+      const idMatch = verifySecretEqual(String(m.id).trim().toLowerCase(), id.toLowerCase());
+      if (emailMatch && idMatch) {
+        matched = m;
+      }
+    }
+    if (!matched) {
+      res.status(401).json({ error: 'No matching member found for that email and member ID.' });
+      return;
+    }
+    const token = issueSession('member', { id: matched.id, name: matched.name });
+    res.json({ token, role: 'member', member: { id: matched.id, name: matched.name } });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const session = getSessionFromReq(req);
+    if (!session) {
+      res.status(401).json({ error: 'Not signed in.' });
+      return;
+    }
+    res.json({
+      role: session.role,
+      member:
+        session.role === 'member' && session.memberId && session.memberName
+          ? { id: session.memberId, name: session.memberName }
+          : null,
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const header = req.headers.authorization;
+    if (header && header.startsWith('Bearer ')) {
+      sessions.delete(header.slice('Bearer '.length).trim());
+    }
+    res.json({ ok: true });
+  });
+
   // --- Walks CRUD ---
   app.get('/api/walks', (_req, res) => {
-    res.json(readJsonFile<Walk[]>('walks.json', []));
+    res.json(readJsonFile<Walk[]>('walks.json', []).map(normalizeWalk));
   });
 
   app.post('/api/walks', async (req, res) => {
+    const actor = getSessionFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Please sign in with your email and member ID (or as Admin) to organise a walk.' });
+      return;
+    }
     const walk = sanitizeWalkPayload(req.body);
     if (!walk) {
       res.status(400).json({ error: 'Invalid walk details. Check title, date, time, leader, and location.' });
       return;
     }
+    if (actor.role === 'member' && actor.memberName && actor.memberId) {
+      walk.createdBy = actor.memberName;
+      walk.createdById = actor.memberId;
+    }
+    walk.comments = [];
+    walk.history = [buildWalkHistoryEntry(actor, 'created', 'Walk published')];
     const saved = await withWriteLock(() => {
       const walks = readJsonFile<Walk[]>('walks.json', []);
       const next = [walk, ...walks.filter((w) => w.id !== walk.id)];
       writeJsonAtomic('walks.json', next);
-      return walk;
+      return normalizeWalk(walk);
     });
     res.status(201).json(saved);
   });
 
   app.put('/api/walks/:id', async (req, res) => {
+    const actor = getSessionFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Please sign in to edit this walk.' });
+      return;
+    }
     const id = req.params.id;
     if (!ID_RE.test(id)) {
       res.status(400).json({ error: 'Invalid walk ID.' });
@@ -787,44 +1789,201 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid walk details.' });
       return;
     }
-    const updated = await withWriteLock(() => {
-      const walks = readJsonFile<Walk[]>('walks.json', []);
-      const idx = walks.findIndex((w) => w.id === id);
-      if (idx === -1) return null;
-      walks[idx] = walk;
-      writeJsonAtomic('walks.json', walks);
-      return walk;
-    });
-    if (!updated) {
-      res.status(404).json({ error: 'Walk not found.' });
+    const reqBody = (req.body ?? {}) as Record<string, unknown>;
+    const notifyInterested = Boolean(reqBody.notifyInterested);
+    const updateNote = cleanCommentBody(reqBody.updateNote, 400);
+
+    const outcome = await withWriteLock(
+      (): { status: number; error?: string; walk?: Walk; changes?: WalkChangeItem[] } => {
+        const walks = readJsonFile<Walk[]>('walks.json', []);
+        const routes = readJsonFile<GpxRoute[]>('routes.json', []);
+        const idx = walks.findIndex((w) => w.id === id);
+        if (idx === -1) return { status: 404, error: 'Walk not found.' };
+        const existing = normalizeWalk(walks[idx]);
+        if (!canManageWalk(actor, existing)) {
+          return {
+            status: 403,
+            error: 'Only the walk owner, the walk leader, or an admin can edit this walk.',
+          };
+        }
+        const nextStatus = walk.status ?? existing.status ?? 'scheduled';
+        const statusChanged = nextStatus !== (existing.status ?? 'scheduled');
+        const nextWalkCandidate: Walk = {
+          ...walk,
+          createdBy: existing.createdBy,
+          ...(existing.createdById ? { createdById: existing.createdById } : {}),
+          createdAt: existing.createdAt,
+          interestedMembers: actor.role === 'admin' ? walk.interestedMembers : existing.interestedMembers,
+          comments: Array.isArray(existing.comments) ? existing.comments : [],
+          status: nextStatus,
+          statusUpdatedAt: statusChanged ? new Date().toISOString() : existing.statusUpdatedAt,
+          statusNote: walk.statusNote ?? (statusChanged ? '' : existing.statusNote),
+        };
+
+        const changes = computeWalkChanges(existing, nextWalkCandidate, routes);
+        const existingHistory = Array.isArray(existing.history) ? existing.history : [];
+        let nextHistory = existingHistory;
+
+        if (changes.length > 0 || updateNote || notifyInterested) {
+          const labels = changes.map((c) => c.label.toLowerCase());
+          const summary =
+            changes.length === 1 && changes[0].field === 'status'
+              ? `Marked walk as ${nextStatus}`
+              : labels.length > 0
+                ? `Updated ${labels.slice(0, 3).join(', ')}${labels.length > 3 ? ` +${labels.length - 3} more` : ''}`
+                : 'Sent update to interested walkers';
+
+          const entry = buildWalkHistoryEntry(actor, statusChanged && changes.length === 1 ? 'status' : 'edited', summary, {
+            note: updateNote || undefined,
+            changes,
+            emailRequested: notifyInterested,
+          });
+          nextHistory = [...existingHistory, entry].slice(-200);
+        }
+
+        const updatedWalk: Walk = {
+          ...nextWalkCandidate,
+          history: nextHistory,
+        };
+
+        walks[idx] = normalizeWalk(updatedWalk);
+        writeJsonAtomic('walks.json', walks);
+        return { status: 200, walk: walks[idx], changes };
+      }
+    );
+    if (outcome.error || !outcome.walk) {
+      res.status(outcome.status).json({ error: outcome.error ?? 'Could not save walk.' });
       return;
     }
-    res.json(updated);
+
+    const emailNotification = notifyInterested
+      ? buildInterestedEmailNotification(
+          outcome.walk,
+          actor,
+          updateNote || (outcome.changes?.some((c) => c.field === 'status') ? outcome.walk.statusNote ?? '' : ''),
+          outcome.changes ?? []
+        )
+      : null;
+
+    res.json({ walk: outcome.walk, emailNotification });
   });
 
-  app.delete('/api/walks/:id', async (req, res) => {
+  app.post('/api/walks/:id/status', async (req, res) => {
+    const actor = getSessionFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Please sign in to update walk status.' });
+      return;
+    }
     const id = req.params.id;
     if (!ID_RE.test(id)) {
       res.status(400).json({ error: 'Invalid walk ID.' });
       return;
     }
-    const removed = await withWriteLock(() => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const nextStatus: WalkStatus | null =
+      body.status === 'scheduled' || body.status === 'cancelled' ? body.status : null;
+    if (!nextStatus) {
+      res.status(400).json({ error: 'Status must be "scheduled" or "cancelled".' });
+      return;
+    }
+    const note = cleanString(body.note, 400);
+    const notifyInterested = Boolean(body.notifyInterested);
+
+    const outcome = await withWriteLock((): { status: number; error?: string; walk?: Walk; changes?: WalkChangeItem[] } => {
       const walks = readJsonFile<Walk[]>('walks.json', []);
-      const next = walks.filter((w) => w.id !== id);
-      if (next.length === walks.length) return false;
-      writeJsonAtomic('walks.json', next);
-      return true;
+      const idx = walks.findIndex((w) => w.id === id);
+      if (idx === -1) return { status: 404, error: 'Walk not found.' };
+      const existing = normalizeWalk(walks[idx]);
+      if (!canManageWalk(actor, existing)) {
+        return {
+          status: 403,
+          error: 'Only the walk owner, the walk leader, or an admin can update walk status.',
+        };
+      }
+      const prevStatus: WalkStatus = existing.status === 'cancelled' ? 'cancelled' : 'scheduled';
+      const changes: WalkChangeItem[] =
+        prevStatus !== nextStatus
+          ? [{ field: 'status', label: 'Status', from: prevStatus, to: nextStatus }]
+          : [];
+      const existingHistory = Array.isArray(existing.history) ? existing.history : [];
+      const entry = buildWalkHistoryEntry(
+        actor,
+        'status',
+        prevStatus !== nextStatus
+          ? `Marked walk as ${nextStatus}`
+          : `Updated ${nextStatus} status note`,
+        {
+          note: note || undefined,
+          changes,
+          emailRequested: notifyInterested,
+        }
+      );
+
+      const updatedWalk: Walk = {
+        ...existing,
+        status: nextStatus,
+        statusNote: note,
+        statusUpdatedAt: new Date().toISOString(),
+        history: [...existingHistory, entry].slice(-200),
+      };
+      walks[idx] = normalizeWalk(updatedWalk);
+      writeJsonAtomic('walks.json', walks);
+      return { status: 200, walk: walks[idx], changes };
     });
-    if (!removed) {
-      res.status(404).json({ error: 'Walk not found.' });
+
+    if (outcome.error || !outcome.walk) {
+      res.status(outcome.status).json({ error: outcome.error ?? 'Could not update status.' });
+      return;
+    }
+
+    const emailNotification = notifyInterested
+      ? buildInterestedEmailNotification(outcome.walk, actor, note, outcome.changes ?? [])
+      : null;
+
+    res.json({ walk: outcome.walk, emailNotification });
+  });
+
+  app.delete('/api/walks/:id', async (req, res) => {
+    const actor = getSessionFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Please sign in to delete this walk.' });
+      return;
+    }
+    const id = req.params.id;
+    if (!ID_RE.test(id)) {
+      res.status(400).json({ error: 'Invalid walk ID.' });
+      return;
+    }
+    const outcome = await withWriteLock((): { status: number; error?: string } => {
+      const walks = readJsonFile<Walk[]>('walks.json', []);
+      const existing = walks.find((w) => w.id === id);
+      if (!existing) return { status: 404, error: 'Walk not found.' };
+      if (!canManageWalk(actor, existing)) {
+        return {
+          status: 403,
+          error: 'Only the walk owner, the walk leader, or an admin can delete this walk.',
+        };
+      }
+      writeJsonAtomic('walks.json', walks.filter((w) => w.id !== id));
+      return { status: 200 };
+    });
+    if (outcome.error) {
+      res.status(outcome.status).json({ error: outcome.error });
       return;
     }
     res.json({ ok: true });
   });
 
   app.post('/api/walks/:id/interest', async (req, res) => {
+    const actor = getSessionFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Please sign in with your email and member ID to mark interest.' });
+      return;
+    }
     const id = req.params.id;
-    const memberName = cleanString((req.body as Record<string, unknown>)?.memberName, 80);
+    const requestedName = cleanString((req.body as Record<string, unknown>)?.memberName, 80);
+    const memberName =
+      actor.role === 'admin' ? requestedName || 'Admin' : (actor.memberName ?? '').trim();
     if (!ID_RE.test(id) || !memberName) {
       res.status(400).json({ error: 'Walk ID and member name are required.' });
       return;
@@ -838,13 +1997,103 @@ async function startServer() {
         ? target.interestedMembers.filter((m) => m !== memberName)
         : [...target.interestedMembers, memberName];
       writeJsonAtomic('walks.json', walks);
-      return target;
+      return normalizeWalk(target);
     });
     if (!updated) {
       res.status(404).json({ error: 'Walk not found.' });
       return;
     }
     res.json(updated);
+  });
+
+  app.post('/api/walks/:id/comments', async (req, res) => {
+    const actor = getSessionFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Please sign in with your email and member ID to post a comment.' });
+      return;
+    }
+    const id = req.params.id;
+    if (!ID_RE.test(id)) {
+      res.status(400).json({ error: 'Invalid walk ID.' });
+      return;
+    }
+    const body = cleanCommentBody((req.body as Record<string, unknown>)?.body, 1000);
+    if (!body) {
+      res.status(400).json({ error: 'Please write a comment before posting.' });
+      return;
+    }
+    const authorName =
+      actor.role === 'admin' ? 'Admin' : (actor.memberName ?? '').trim();
+    if (!authorName) {
+      res.status(400).json({ error: 'Unable to determine comment author.' });
+      return;
+    }
+    const outcome = await withWriteLock((): { status: number; error?: string; walk?: Walk } => {
+      const walks = readJsonFile<Walk[]>('walks.json', []);
+      const target = walks.find((w) => w.id === id);
+      if (!target) return { status: 404, error: 'Walk not found.' };
+      const existingComments = Array.isArray(target.comments) ? target.comments : [];
+      if (existingComments.length >= 200) {
+        return { status: 400, error: 'This walk has reached the maximum of 200 comments.' };
+      }
+      const comment: WalkComment = {
+        id: `cmt-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+        authorName,
+        ...(actor.role === 'member' && actor.memberId ? { authorId: actor.memberId } : {}),
+        ...(actor.role === 'admin' ? { isAdmin: true } : {}),
+        body,
+        createdAt: new Date().toISOString(),
+      };
+      target.comments = [...existingComments, comment];
+      writeJsonAtomic('walks.json', walks);
+      return { status: 201, walk: normalizeWalk(target) };
+    });
+    if (outcome.error) {
+      res.status(outcome.status).json({ error: outcome.error });
+      return;
+    }
+    res.status(201).json(outcome.walk);
+  });
+
+  app.delete('/api/walks/:id/comments/:commentId', async (req, res) => {
+    const actor = getSessionFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Please sign in to delete a comment.' });
+      return;
+    }
+    const id = req.params.id;
+    const commentId = req.params.commentId;
+    if (!ID_RE.test(id) || !ID_RE.test(commentId)) {
+      res.status(400).json({ error: 'Invalid walk or comment ID.' });
+      return;
+    }
+    const outcome = await withWriteLock((): { status: number; error?: string; walk?: Walk } => {
+      const walks = readJsonFile<Walk[]>('walks.json', []);
+      const target = walks.find((w) => w.id === id);
+      if (!target) return { status: 404, error: 'Walk not found.' };
+      const existingComments = Array.isArray(target.comments) ? target.comments : [];
+      const comment = existingComments.find((c) => c.id === commentId);
+      if (!comment) return { status: 404, error: 'Comment not found.' };
+      const isAuthor =
+        actor.role === 'member' &&
+        Boolean(comment.authorId) &&
+        Boolean(actor.memberId) &&
+        comment.authorId === actor.memberId;
+      if (!isAuthor && !canManageWalk(actor, target)) {
+        return {
+          status: 403,
+          error: 'Only the comment author, walk owner, walk leader, or an admin can delete this comment.',
+        };
+      }
+      target.comments = existingComments.filter((c) => c.id !== commentId);
+      writeJsonAtomic('walks.json', walks);
+      return { status: 200, walk: normalizeWalk(target) };
+    });
+    if (outcome.error) {
+      res.status(outcome.status).json({ error: outcome.error });
+      return;
+    }
+    res.json(outcome.walk);
   });
 
   // --- GPX Routes CRUD ---
@@ -889,6 +2138,855 @@ async function startServer() {
       return;
     }
     res.json({ ok: true });
+  });
+
+  // --- Free External & Club GPX Search / Import ---
+  app.get('/api/gpx/search', async (req, res) => {
+    const actor = getSessionFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Please sign in to search GPX routes.' });
+      return;
+    }
+
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      res.status(400).json({ error: 'Valid coordinates (lat, lng) are required to search GPX sources.' });
+      return;
+    }
+
+    const rawQ = cleanString(typeof req.query.q === 'string' ? req.query.q : '', 100);
+    const primaryPlaceQ = rawQ.split(',')[0]?.trim() || rawQ;
+    const rawRadius = Number(req.query.radiusKm);
+    const radiusKm = Number.isFinite(rawRadius) ? Math.max(1, Math.min(50, rawRadius)) : 15;
+
+    const rawGpsLat = req.query.gpsLat !== undefined ? Number(req.query.gpsLat) : NaN;
+    const rawGpsLng = req.query.gpsLng !== undefined ? Number(req.query.gpsLng) : NaN;
+    const gpsCenter =
+      Number.isFinite(rawGpsLat) &&
+      Number.isFinite(rawGpsLng) &&
+      rawGpsLat >= -90 &&
+      rawGpsLat <= 90 &&
+      rawGpsLng >= -180 &&
+      rawGpsLng <= 180
+        ? { lat: rawGpsLat, lng: rawGpsLng }
+        : null;
+
+    interface SearchHit {
+      id: string;
+      source: ExternalProvider;
+      sourceLabel: string;
+      name: string;
+      region: string;
+      description: string;
+      distanceKm: number | null;
+      elevationGainM: number | null;
+      isLoop: boolean | null;
+      start: { lat: number; lng: number } | null;
+      distanceFromPinKm: number | null;
+      distanceFromGpsKm: number | null;
+      difficulty?: Difficulty;
+      externalUrl?: string;
+      importRef: { provider: ExternalProvider; id: string };
+      score: number;
+    }
+
+    interface SourceOutcome {
+      source: ExternalProvider;
+      label: string;
+      status: 'ok' | 'empty' | 'unavailable';
+      items: SearchHit[];
+    }
+
+    const fetchWmtDetailCached = async (relId: string): Promise<WmtCachedDetail | null> => {
+      pruneWmtDetailCache();
+      const existing = wmtDetailCache.get(relId);
+      if (existing) return existing;
+      try {
+        const detail = await fetchAllowlistedJson<{
+          name?: string;
+          description?: string;
+          group?: string;
+          linear?: string;
+          official_length?: number;
+          route?: { length?: number; main?: unknown[]; appendices?: unknown[] };
+        }>(`https://hiking.waymarkedtrails.org/api/v1/details/relation/${relId}`, { timeoutMs: 4500 });
+
+        let rawPoints = extractWaymarkedPoints(detail.route?.main);
+        if (rawPoints.length < 2) {
+          rawPoints = extractWaymarkedPoints(detail.route?.appendices);
+        }
+        if (rawPoints.length < 2) return null;
+
+        let trackKm = 0;
+        for (let i = 1; i < rawPoints.length; i++) {
+          trackKm += haversineKm(rawPoints[i - 1].lat, rawPoints[i - 1].lng, rawPoints[i].lat, rawPoints[i].lng);
+        }
+        const officialKm =
+          typeof detail.official_length === 'number' && detail.official_length > 0
+            ? detail.official_length / 1000
+            : typeof detail.route?.length === 'number' && detail.route.length > 0
+              ? detail.route.length / 1000
+              : trackKm;
+        const distanceKm = Math.round((trackKm > 0 ? trackKm : officialKm) * 100) / 100;
+        const linearOverride = detail.linear === 'yes' ? true : detail.linear === 'no' ? false : undefined;
+
+        const entry: WmtCachedDetail = {
+          id: relId,
+          name: cleanString(detail.name, 120),
+          description: cleanString(detail.description, 800),
+          group: cleanString(detail.group, 16),
+          linearOverride,
+          distanceKm: distanceKm > 0 ? distanceKm : null,
+          points: rawPoints,
+          expiresAt: Date.now() + WMT_DETAIL_CACHE_TTL_MS,
+        };
+        wmtDetailCache.set(relId, entry);
+        return entry;
+      } catch {
+        return null;
+      }
+    };
+
+    const wmtTask = async (): Promise<SourceOutcome> => {
+      const label = 'Waymarked Trails';
+      try {
+        const dLat = radiusKm / 111;
+        const cosLat = Math.max(0.25, Math.cos((lat * Math.PI) / 180));
+        const dLng = radiusKm / (111 * cosLat);
+        const [minX, minY] = lonLatToMercator(Math.max(-179.9, lng - dLng), Math.max(-85, lat - dLat));
+        const [maxX, maxY] = lonLatToMercator(Math.min(179.9, lng + dLng), Math.min(85, lat + dLat));
+        const areaUrl = `https://hiking.waymarkedtrails.org/api/v1/list/by_area?bbox=${minX.toFixed(0)},${minY.toFixed(0)},${maxX.toFixed(0)},${maxY.toFixed(0)}&limit=14`;
+
+        const areaRes = await fetchAllowlistedJson<{ results?: Array<Record<string, unknown>> }>(areaUrl, {
+          timeoutMs: 5500,
+        });
+
+        // Area candidates are already inside the pin bounding box; keep up to 12 to measure exact distances
+        const byId = new Map<string, { item: Record<string, unknown>; fromArea: boolean }>();
+        for (const item of Array.isArray(areaRes.results) ? areaRes.results : []) {
+          const relId = String(item.id ?? '');
+          if (/^\d{1,12}$/.test(relId) && !byId.has(relId)) {
+            byId.set(relId, { item, fromArea: true });
+          }
+        }
+
+        // Only query text search as a supplement and strictly filter candidates by pin distance after loading geometry
+        if (primaryPlaceQ.length >= 2 && byId.size < 10) {
+          try {
+            const searchRes = await fetchAllowlistedJson<{ results?: Array<Record<string, unknown>> }>(
+              `https://hiking.waymarkedtrails.org/api/v1/list/search?query=${encodeURIComponent(primaryPlaceQ)}&limit=6`,
+              { timeoutMs: 4000 }
+            );
+            for (const item of Array.isArray(searchRes.results) ? searchRes.results : []) {
+              const relId = String(item.id ?? '');
+              if (/^\d{1,12}$/.test(relId) && !byId.has(relId)) {
+                byId.set(relId, { item, fromArea: false });
+              }
+            }
+          } catch {
+            // Area results still succeed cleanly
+          }
+        }
+
+        const candidateEntries = Array.from(byId.entries()).slice(0, 12);
+        const detailResults = await Promise.allSettled(
+          candidateEntries.map(([relId]) => fetchWmtDetailCached(relId))
+        );
+
+        const items: SearchHit[] = [];
+        for (let i = 0; i < candidateEntries.length; i++) {
+          const [relId, { item, fromArea }] = candidateEntries[i];
+          const settledDetail = detailResults[i];
+          const detail = settledDetail.status === 'fulfilled' ? settledDetail.value : null;
+
+          // Global text hits MUST have verified track distance within radiusKm; drop if geometry unavailable or outside radius
+          if (!detail && !fromArea) continue;
+
+          let closestPt: { lat: number; lng: number } | null = null;
+          let distPin: number | null = null;
+          let distGps: number | null = null;
+
+          if (detail) {
+            const pinProx = minDistanceToTrackKm(detail.points, lat, lng);
+            if (!pinProx) continue;
+            if (pinProx.distKm > radiusKm) continue;
+            closestPt = pinProx.closestPt;
+            distPin = Math.round(pinProx.distKm * 10) / 10;
+
+            if (gpsCenter) {
+              const gpsProx = minDistanceToTrackKm(detail.points, gpsCenter.lat, gpsCenter.lng);
+              if (gpsProx) distGps = Math.round(gpsProx.distKm * 10) / 10;
+            }
+          }
+
+          const name = detail?.name || cleanString(item.name, 120) || `Trail #${relId}`;
+          const group = detail?.group || cleanString(item.group, 16);
+          const ref = cleanString(item.ref, 24);
+          const linearFlag = detail?.linearOverride !== undefined ? detail.linearOverride : item.linear === 'yes';
+          const tierLabel =
+            group === 'LOC'
+              ? 'Local hiking route'
+              : group === 'REG'
+                ? 'Regional hiking trail'
+                : group === 'NAT'
+                  ? 'National trail'
+                  : 'Waymarked OSM trail';
+          const region = [tierLabel, ref ? `Ref ${ref}` : ''].filter(Boolean).join(' · ');
+
+          items.push({
+            id: `wmt-${relId}`,
+            source: 'waymarked-trails',
+            sourceLabel: label,
+            name,
+            region,
+            description: detail?.description || 'Curated OpenStreetMap waymarked hiking route',
+            distanceKm: detail?.distanceKm ?? null,
+            elevationGainM: null,
+            isLoop: !linearFlag,
+            start: closestPt ?? (detail?.points[0] ? { lat: detail.points[0].lat, lng: detail.points[0].lng } : null),
+            distanceFromPinKm: distPin,
+            distanceFromGpsKm: distGps,
+            externalUrl: `https://hiking.waymarkedtrails.org/#route?id=${relId}`,
+            importRef: { provider: 'waymarked-trails', id: relId },
+            score: distPin !== null ? distPin : radiusKm,
+          });
+        }
+
+        items.sort((a, b) => (a.distanceFromPinKm ?? 999) - (b.distanceFromPinKm ?? 999));
+        return {
+          source: 'waymarked-trails',
+          label,
+          status: items.length > 0 ? 'ok' : 'empty',
+          items,
+        };
+      } catch {
+        return { source: 'waymarked-trails', label, status: 'unavailable', items: [] };
+      }
+    };
+
+    const osmTracesTask = async (): Promise<SourceOutcome> => {
+      const label = 'OSM GPS Traces';
+      try {
+        const dLat = Math.min(0.09, Math.max(0.02, radiusKm / 140));
+        const cosLat = Math.max(0.25, Math.cos((lat * Math.PI) / 180));
+        const dLng = Math.min(0.10, dLat / cosLat);
+        const minLng = Math.max(-180, lng - dLng);
+        const maxLng = Math.min(180, lng + dLng);
+        const minLat = Math.max(-90, lat - dLat);
+        const maxLat = Math.min(90, lat + dLat);
+        const bboxParam = `${minLng.toFixed(4)},${minLat.toFixed(4)},${maxLng.toFixed(4)},${maxLat.toFixed(4)}`;
+
+        const xml = await fetchAllowlistedText(
+          `https://api.openstreetmap.org/api/0.6/trackpoints?bbox=${bboxParam}&page=0`,
+          { timeoutMs: 6500, accept: 'application/gpx+xml, application/xml, text/xml' }
+        );
+        const parsed = parseGpxXmlDocument(xml);
+        pruneOsmTraceCache();
+
+        const items: SearchHit[] = [];
+        parsed.tracks.forEach((trk, idx) => {
+          if (trk.points.length < 12) return;
+          const pinProx = minDistanceToTrackKm(trk.points, lat, lng);
+          if (!pinProx || pinProx.distKm > radiusKm) return;
+
+          const metrics = computeTrackMetricsServer(trk.points);
+          if (metrics.distanceKm < 0.4 || metrics.distanceKm > 220) return;
+
+          const traceKey = crypto
+            .createHash('sha256')
+            .update(`${bboxParam}:${idx}:${trk.points.length}`)
+            .digest('hex')
+            .slice(0, 16);
+
+          const startPt = { lat: trk.points[0].lat, lng: trk.points[0].lng };
+          const distPin = Math.round(pinProx.distKm * 10) / 10;
+          const gpsProx = gpsCenter ? minDistanceToTrackKm(trk.points, gpsCenter.lat, gpsCenter.lng) : null;
+          const distGps = gpsProx ? Math.round(gpsProx.distKm * 10) / 10 : null;
+          const cleanName =
+            cleanString(trk.name, 110) ||
+            `${primaryPlaceQ || 'Nearby'} GPS Trace #${idx + 1}`;
+          const description =
+            cleanString(trk.description, 200) ||
+            `Recorded OpenStreetMap public GPS track (${trk.points.length} raw points)`;
+
+          osmTraceCache.set(traceKey, {
+            id: traceKey,
+            name: cleanName,
+            description,
+            points: trk.points,
+            distanceKm: metrics.distanceKm,
+            elevationGainM: metrics.elevationGainM,
+            isLoop: metrics.isLoop,
+            expiresAt: Date.now() + OSM_TRACE_CACHE_TTL_MS,
+          });
+
+          items.push({
+            id: `osm-${traceKey}`,
+            source: 'osm-traces',
+            sourceLabel: label,
+            name: cleanName,
+            region: primaryPlaceQ ? `Near ${primaryPlaceQ}` : 'Near map pin',
+            description,
+            distanceKm: metrics.distanceKm,
+            elevationGainM: metrics.elevationGainM > 0 ? metrics.elevationGainM : null,
+            isLoop: metrics.isLoop,
+            start: startPt,
+            distanceFromPinKm: distPin,
+            distanceFromGpsKm: distGps,
+            difficulty: inferDifficultyServer(metrics.distanceKm, metrics.elevationGainM),
+            importRef: { provider: 'osm-traces', id: traceKey },
+            score: distPin,
+          });
+        });
+
+        items.sort((a, b) => (a.distanceFromPinKm ?? 999) - (b.distanceFromPinKm ?? 999));
+        return {
+          source: 'osm-traces',
+          label,
+          status: items.length > 0 ? 'ok' : 'empty',
+          items: items.slice(0, 10),
+        };
+      } catch {
+        return { source: 'osm-traces', label, status: 'unavailable', items: [] };
+      }
+    };
+
+    const hikingRepublicTask = async (): Promise<SourceOutcome> => {
+      const label = 'Hiking Republic';
+      try {
+        const all = await getHikingRepublicHikes();
+        const matched: SearchHit[] = [];
+        for (const h of all) {
+          if (!h.start) continue;
+          const exactPin = haversineKm(lat, lng, h.start.lat, h.start.lng);
+          if (exactPin > radiusKm) continue;
+          const distPin = Math.round(exactPin * 10) / 10;
+          const distGps = gpsCenter
+            ? Math.round(haversineKm(gpsCenter.lat, gpsCenter.lng, h.start.lat, h.start.lng) * 10) / 10
+            : null;
+
+          matched.push({
+            id: `hr-${h.id}`,
+            source: 'hiking-republic',
+            sourceLabel: label,
+            name: h.name,
+            region: h.region || `${h.from} to ${h.to}`,
+            description: h.teaser || `${h.from} to ${h.to}`,
+            distanceKm: h.km || null,
+            elevationGainM: h.ascent,
+            isLoop: h.loop,
+            start: h.start,
+            distanceFromPinKm: distPin,
+            distanceFromGpsKm: distGps,
+            difficulty: inferDifficultyServer(h.km || 8, h.ascent ?? 200),
+            externalUrl: h.url,
+            importRef: { provider: 'hiking-republic', id: h.id },
+            score: distPin,
+          });
+        }
+        matched.sort((a, b) => (a.distanceFromPinKm ?? 999) - (b.distanceFromPinKm ?? 999));
+        return {
+          source: 'hiking-republic',
+          label,
+          status: matched.length > 0 ? 'ok' : 'empty',
+          items: matched.slice(0, 8),
+        };
+      } catch {
+        return { source: 'hiking-republic', label, status: 'unavailable', items: [] };
+      }
+    };
+
+    const overpassTask = async (): Promise<SourceOutcome> => {
+      const label = 'OpenStreetMap';
+      try {
+        const radiusM = Math.round(Math.min(radiusKm, 25) * 1000);
+        const query = `[out:json][timeout:4];relation["type"="route"]["route"~"^(hiking|foot|walking)$"](around:${radiusM},${lat.toFixed(5)},${lng.toFixed(5)});out tags center 12;`;
+        const data = await fetchAllowlistedJson<{
+          elements?: Array<{
+            id?: number;
+            center?: { lat?: number; lon?: number };
+            tags?: Record<string, string>;
+          }>;
+        }>('https://overpass-api.de/api/interpreter', {
+          method: 'POST',
+          body: `data=${encodeURIComponent(query)}`,
+          contentType: 'application/x-www-form-urlencoded',
+          timeoutMs: 4200,
+        });
+
+        const items: SearchHit[] = [];
+        for (const el of Array.isArray(data.elements) ? data.elements : []) {
+          const relId = String(el.id ?? '');
+          if (!/^\d{1,12}$/.test(relId)) continue;
+          const tags = el.tags ?? {};
+          const name = cleanString(tags.name || tags.ref, 120);
+          if (!name) continue;
+          const start =
+            el.center && Number.isFinite(el.center.lat) && Number.isFinite(el.center.lon)
+              ? { lat: Number(el.center.lat), lng: Number(el.center.lon) }
+              : null;
+          const rawPin = start ? haversineKm(lat, lng, start.lat, start.lng) : null;
+          if (rawPin !== null && rawPin > radiusKm) continue;
+          const distPin = rawPin !== null ? Math.round(rawPin * 10) / 10 : null;
+          const distGps =
+            start && gpsCenter
+              ? Math.round(haversineKm(gpsCenter.lat, gpsCenter.lng, start.lat, start.lng) * 10) / 10
+              : null;
+          const distTag = tags.distance ? Number.parseFloat(tags.distance.replace(/[^\d.]/g, '')) : NaN;
+          const distKm = Number.isFinite(distTag) && distTag > 0 && distTag < 5000 ? distTag : null;
+          const isRoundtrip = tags.roundtrip === 'yes';
+
+          items.push({
+            id: `ovp-${relId}`,
+            source: 'overpass',
+            sourceLabel: label,
+            name,
+            region: cleanString(tags.network || tags.operator, 60) || 'OSM Hiking Relation',
+            description: cleanString(tags.description || tags.note, 200) || 'OpenStreetMap hiking route relation',
+            distanceKm: distKm,
+            elevationGainM: null,
+            isLoop: isRoundtrip,
+            start,
+            distanceFromPinKm: distPin,
+            distanceFromGpsKm: distGps,
+            externalUrl: `https://www.openstreetmap.org/relation/${relId}`,
+            importRef: { provider: 'overpass', id: relId },
+            score: distPin ?? radiusKm,
+          });
+        }
+
+        items.sort((a, b) => (a.distanceFromPinKm ?? 999) - (b.distanceFromPinKm ?? 999));
+        return {
+          source: 'overpass',
+          label,
+          status: items.length > 0 ? 'ok' : 'empty',
+          items: items.slice(0, 10),
+        };
+      } catch {
+        return { source: 'overpass', label, status: 'unavailable', items: [] };
+      }
+    };
+
+    const clubTask = async (): Promise<SourceOutcome> => {
+      const label = 'Club Library';
+      const routes = readJsonFile<GpxRoute[]>('routes.json', []);
+      const items: SearchHit[] = [];
+      for (const r of routes) {
+        if (!Array.isArray(r.points) || r.points.length === 0) continue;
+        const pinProx = minDistanceToTrackKm(r.points, lat, lng);
+        if (!pinProx || pinProx.distKm > radiusKm) continue;
+        const distPin = Math.round(pinProx.distKm * 10) / 10;
+        const gpsProx = gpsCenter ? minDistanceToTrackKm(r.points, gpsCenter.lat, gpsCenter.lng) : null;
+        const distGps = gpsProx ? Math.round(gpsProx.distKm * 10) / 10 : null;
+        const startPt = { lat: r.points[0].lat, lng: r.points[0].lng };
+
+        items.push({
+          id: `club-${r.id}`,
+          source: 'club',
+          sourceLabel: label,
+          name: r.name,
+          region: r.region,
+          description: r.description || `Uploaded by ${r.uploadedBy}`,
+          distanceKm: r.distanceKm,
+          elevationGainM: r.elevationGainM,
+          isLoop: r.isLoop,
+          start: startPt,
+          distanceFromPinKm: distPin,
+          distanceFromGpsKm: distGps,
+          difficulty: r.difficulty,
+          importRef: { provider: 'club', id: r.id },
+          score: distPin,
+        });
+      }
+      items.sort((a, b) => (a.distanceFromPinKm ?? 999) - (b.distanceFromPinKm ?? 999));
+      return {
+        source: 'club',
+        label,
+        status: items.length > 0 ? 'ok' : 'empty',
+        items: items.slice(0, 8),
+      };
+    };
+
+    const visugpxTask = async (): Promise<SourceOutcome> => {
+      const label = 'VisuGPX';
+      try {
+        const searchRadius = Math.max(1, Math.min(50, Math.ceil(radiusKm)));
+        const url = `https://www.visugpx.com/bibliotheque/charge.php?latlng=${lat.toFixed(3)},${lng.toFixed(3)}&rayon=${searchRadius}&item=ma,rp,mn`;
+        const raw = await fetchAllowlistedJson<
+          Array<Record<string, unknown>> | Record<string, Record<string, unknown>>
+        >(url, {
+          timeoutMs: 6500,
+          userAgent: VISUGPX_FETCH_HEADERS.userAgent,
+          referer: VISUGPX_FETCH_HEADERS.referer,
+        });
+
+        const rows = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? Object.values(raw) : [];
+        const items: SearchHit[] = [];
+
+        for (const row of rows) {
+          if (!row || typeof row !== 'object') continue;
+          const nom = cleanString(row.nom, 32);
+          if (!/^[a-zA-Z0-9_-]{3,32}$/.test(nom)) continue;
+
+          const startLat = Number(row.lat);
+          const startLng = Number(row.lon ?? row.lng);
+          if (
+            !Number.isFinite(startLat) ||
+            !Number.isFinite(startLng) ||
+            startLat < -90 ||
+            startLat > 90 ||
+            startLng < -180 ||
+            startLng > 180
+          ) {
+            continue;
+          }
+
+          const exactPin = haversineKm(lat, lng, startLat, startLng);
+          if (exactPin > radiusKm) continue;
+
+          const distPin = Math.round(exactPin * 10) / 10;
+          const distGps = gpsCenter
+            ? Math.round(haversineKm(gpsCenter.lat, gpsCenter.lng, startLat, startLng) * 10) / 10
+            : null;
+
+          const distMeters = Number(row.dist);
+          const distanceKm =
+            Number.isFinite(distMeters) && distMeters > 0 && distMeters < 5000000
+              ? Math.round((distMeters / 1000) * 100) / 100
+              : null;
+          const rawDen = Number(row.den);
+          const elevationGainM =
+            Number.isFinite(rawDen) && rawDen >= 0 && rawDen < 50000 ? Math.round(rawDen) : null;
+
+          const titleText = decodeXmlEntities(cleanString(row.titre, 140))
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const descText = decodeXmlEntities(cleanString(row.descr, 320))
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const pseudo = cleanString(row.pseudo, 60);
+          const actCode = cleanString(row.activite, 12);
+          const actLabel =
+            actCode === 'ma'
+              ? 'Walking'
+              : actCode === 'mn'
+                ? 'Nordic walking'
+                : actCode === 'rp'
+                  ? 'Hiking'
+                  : 'Trail';
+          const region = [actLabel, pseudo ? `by ${pseudo}` : 'VisuGPX library'].filter(Boolean).join(' · ');
+
+          items.push({
+            id: `vgp-${nom}`,
+            source: 'visugpx',
+            sourceLabel: label,
+            name: titleText || `VisuGPX #${nom}`,
+            region,
+            description: descText || 'Community GPX route from VisuGPX library',
+            distanceKm,
+            elevationGainM,
+            isLoop: null,
+            start: { lat: startLat, lng: startLng },
+            distanceFromPinKm: distPin,
+            distanceFromGpsKm: distGps,
+            difficulty: inferDifficultyServer(distanceKm ?? 8, elevationGainM ?? 200),
+            externalUrl: `https://www.visugpx.com/${encodeURIComponent(nom)}`,
+            importRef: { provider: 'visugpx', id: nom },
+            score: distPin,
+          });
+        }
+
+        items.sort((a, b) => (a.distanceFromPinKm ?? 999) - (b.distanceFromPinKm ?? 999));
+        return {
+          source: 'visugpx',
+          label,
+          status: items.length > 0 ? 'ok' : 'empty',
+          items: items.slice(0, 12),
+        };
+      } catch {
+        return { source: 'visugpx', label, status: 'unavailable', items: [] };
+      }
+    };
+
+    const outcomes = await Promise.all([
+      clubTask(),
+      wmtTask(),
+      visugpxTask(),
+      osmTracesTask(),
+      hikingRepublicTask(),
+      overpassTask(),
+    ]);
+
+    const seenWmtIds = new Set(
+      outcomes
+        .find((o) => o.source === 'waymarked-trails')
+        ?.items.map((item) => item.importRef.id) ?? []
+    );
+
+    const combined: SearchHit[] = [];
+    const sources = outcomes.map((o) => {
+      const filteredItems =
+        o.source === 'overpass'
+          ? o.items.filter((item) => !seenWmtIds.has(item.importRef.id))
+          : o.items;
+      combined.push(...filteredItems);
+      return {
+        source: o.source,
+        label: o.label,
+        count: filteredItems.length,
+        status: o.status,
+      };
+    });
+
+    const qLower = primaryPlaceQ.toLowerCase();
+    combined.sort((a, b) => {
+      const da = a.distanceFromPinKm ?? 99999;
+      const db = b.distanceFromPinKm ?? 99999;
+      if (Math.abs(da - db) > 0.05) return da - db;
+      if (qLower.length >= 2) {
+        const aMatch = a.name.toLowerCase().includes(qLower) ? 1 : 0;
+        const bMatch = b.name.toLowerCase().includes(qLower) ? 1 : 0;
+        if (aMatch !== bMatch) return bMatch - aMatch;
+      }
+      return da - db;
+    });
+
+    res.json({
+      results: combined.slice(0, 32).map(({ score: _score, ...rest }) => rest),
+      sources,
+      searchCenter: { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) },
+      gpsCenter: gpsCenter ? { lat: Number(gpsCenter.lat.toFixed(6)), lng: Number(gpsCenter.lng.toFixed(6)) } : null,
+      radiusKm,
+    });
+  });
+
+  app.post('/api/gpx/import', async (req, res) => {
+    const actor = getSessionFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'Please sign in to import a GPX route.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const refObj = (body.importRef && typeof body.importRef === 'object' ? body.importRef : null) as Record<
+      string,
+      unknown
+    > | null;
+    const provider = cleanString(refObj?.provider, 32) as ExternalProvider;
+    const id = cleanString(refObj?.id, 64);
+    const regionHint = cleanString(body.regionHint, 80);
+    const nameHint = cleanString(body.nameHint, 120);
+    const uploaderName =
+      actor.role === 'admin' ? 'Admin' : (actor.memberName ?? '').trim() || 'Club Member';
+
+    if (provider === 'club') {
+      if (!ID_RE.test(id)) {
+        res.status(400).json({ error: 'Invalid club route ID.' });
+        return;
+      }
+      const routes = readJsonFile<GpxRoute[]>('routes.json', []);
+      const found = routes.find((r) => r.id === id);
+      if (!found) {
+        res.status(404).json({ error: 'Club route not found.' });
+        return;
+      }
+      res.json(found);
+      return;
+    }
+
+    try {
+      let routeName = nameHint || 'Imported Trail';
+      let routeRegion = regionHint || 'Imported GPX route';
+      let routeDescription = '';
+      let rawPoints: RawTrackPoint[] = [];
+      let waypoints: GpxWaypoint[] = [];
+      let sourceFileName = `${provider}-${id}.gpx`;
+      let linearOverride: boolean | undefined;
+
+      if (provider === 'waymarked-trails') {
+        if (!/^\d{1,12}$/.test(id)) {
+          res.status(400).json({ error: 'Invalid Waymarked Trails relation ID.' });
+          return;
+        }
+        pruneWmtDetailCache();
+        const cachedWmt = wmtDetailCache.get(id);
+        if (cachedWmt) {
+          routeName = cachedWmt.name || routeName;
+          routeDescription = cachedWmt.description;
+          if (!regionHint && cachedWmt.group) {
+            routeRegion = `Waymarked Trails (${cachedWmt.group})`;
+          }
+          linearOverride = cachedWmt.linearOverride;
+          rawPoints = cachedWmt.points;
+        } else {
+          const detail = await fetchAllowlistedJson<{
+            name?: string;
+            description?: string;
+            group?: string;
+            linear?: string;
+            itinerary?: unknown[];
+            route?: { main?: unknown[]; appendices?: unknown[] };
+          }>(`https://hiking.waymarkedtrails.org/api/v1/details/relation/${id}`, { timeoutMs: 8000 });
+
+          routeName = cleanString(detail.name, 120) || routeName;
+          routeDescription = cleanString(detail.description, 800);
+          if (!regionHint && detail.group) {
+            routeRegion = `Waymarked Trails (${cleanString(detail.group, 16)})`;
+          }
+          linearOverride = detail.linear === 'yes' ? true : detail.linear === 'no' ? false : undefined;
+          rawPoints = extractWaymarkedPoints(detail.route?.main);
+          if (rawPoints.length < 2) {
+            rawPoints = extractWaymarkedPoints(detail.route?.appendices);
+          }
+        }
+        sourceFileName = `waymarked-${id}.gpx`;
+      } else if (provider === 'osm-traces') {
+        if (!/^[a-f0-9]{16}$/.test(id)) {
+          res.status(400).json({ error: 'Invalid OSM trace key.' });
+          return;
+        }
+        pruneOsmTraceCache();
+        const cached = osmTraceCache.get(id);
+        if (!cached) {
+          res.status(404).json({ error: 'This OSM GPS trace preview expired. Click Search again to refresh.' });
+          return;
+        }
+        routeName = cached.name || routeName;
+        routeDescription = cached.description;
+        rawPoints = cached.points;
+        sourceFileName = `osm-trace-${id.slice(0, 8)}.gpx`;
+      } else if (provider === 'hiking-republic') {
+        if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+          res.status(400).json({ error: 'Invalid Hiking Republic route ID.' });
+          return;
+        }
+        const items = await getHikingRepublicHikes();
+        const match = items.find((h) => h.id === id);
+        if (!match) {
+          res.status(404).json({ error: 'Hiking Republic route not found.' });
+          return;
+        }
+        const xml = await fetchAllowlistedText(match.gpx, {
+          timeoutMs: 7000,
+          accept: 'application/gpx+xml, application/xml, text/xml',
+        });
+        const parsed = parseGpxXmlDocument(xml);
+        const primaryTrack = parsed.tracks[0];
+        routeName = match.name || cleanString(primaryTrack?.name || parsed.metaName, 120) || routeName;
+        routeRegion = match.region || routeRegion;
+        routeDescription = match.teaser || cleanString(primaryTrack?.description || parsed.metaDesc, 800);
+        rawPoints = primaryTrack?.points ?? [];
+        waypoints = parsed.waypoints;
+        linearOverride = !match.loop;
+        sourceFileName = `${id}.gpx`;
+      } else if (provider === 'visugpx') {
+        if (!/^[a-zA-Z0-9_-]{3,32}$/.test(id)) {
+          res.status(400).json({ error: 'Invalid VisuGPX trace ID.' });
+          return;
+        }
+        const xml = await fetchAllowlistedText(
+          `https://www.visugpx.com/download.php?id=${encodeURIComponent(id)}`,
+          {
+            timeoutMs: 8000,
+            accept: 'application/gpx+xml, application/xml, text/xml, */*;q=0.8',
+            userAgent: VISUGPX_FETCH_HEADERS.userAgent,
+            referer: VISUGPX_FETCH_HEADERS.referer,
+          }
+        );
+        const parsed = parseGpxXmlDocument(xml);
+        const primaryTrack = parsed.tracks[0];
+        if (!primaryTrack || primaryTrack.points.length < 2) {
+          res.status(422).json({
+            error: 'Could not download GPX coordinates for this VisuGPX trace (it may be private or download-locked).',
+          });
+          return;
+        }
+        routeName = nameHint || cleanString(primaryTrack.name || parsed.metaName, 120) || routeName;
+        if (!regionHint) {
+          routeRegion = 'VisuGPX Library';
+        }
+        routeDescription = cleanString(primaryTrack.description || parsed.metaDesc, 800);
+        rawPoints = primaryTrack.points;
+        waypoints = parsed.waypoints;
+        sourceFileName = `visugpx-${id}.gpx`;
+      } else if (provider === 'overpass') {
+        if (!/^\d{1,12}$/.test(id)) {
+          res.status(400).json({ error: 'Invalid OpenStreetMap relation ID.' });
+          return;
+        }
+        const ql = `[out:json][timeout:8];relation(${id});out tags;way(r:${id});out geom;`;
+        const data = await fetchAllowlistedJson<{
+          elements?: Array<{
+            type?: string;
+            tags?: Record<string, string>;
+            geometry?: Array<{ lat?: number; lon?: number }>;
+          }>;
+        }>('https://overpass-api.de/api/interpreter', {
+          method: 'POST',
+          body: `data=${encodeURIComponent(ql)}`,
+          contentType: 'application/x-www-form-urlencoded',
+          timeoutMs: 8500,
+        });
+        const segments: Array<RawTrackPoint[]> = [];
+        for (const el of Array.isArray(data.elements) ? data.elements : []) {
+          if (el.type === 'relation' && el.tags) {
+            routeName = cleanString(el.tags.name || el.tags.ref, 120) || routeName;
+            routeDescription = cleanString(el.tags.description || el.tags.note, 800) || routeDescription;
+            if (!regionHint && el.tags.network) routeRegion = cleanString(el.tags.network, 80);
+          } else if (el.type === 'way' && Array.isArray(el.geometry)) {
+            const seg: RawTrackPoint[] = [];
+            for (const g of el.geometry) {
+              if (typeof g.lat === 'number' && typeof g.lon === 'number') {
+                seg.push({ lat: g.lat, lng: g.lon });
+              }
+            }
+            if (seg.length >= 2) segments.push(seg);
+          }
+        }
+        rawPoints = stitchWaySegments(segments);
+        sourceFileName = `osm-relation-${id}.gpx`;
+      } else {
+        res.status(400).json({ error: 'Unsupported GPX source provider.' });
+        return;
+      }
+
+      if (rawPoints.length < 2) {
+        res.status(422).json({ error: 'This external trail did not contain enough track coordinates to import.' });
+        return;
+      }
+
+      const enriched = await enrichPointsWithOpenTopoData(rawPoints);
+      const metrics = computeTrackMetricsServer(enriched);
+
+      const importedRoute: GpxRoute = {
+        id: `route-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        name: routeName.slice(0, 120),
+        region: routeRegion.slice(0, 80),
+        description: routeDescription.slice(0, 800),
+        difficulty: inferDifficultyServer(metrics.distanceKm, metrics.elevationGainM),
+        uploadedBy: uploaderName,
+        uploadedAt: new Date().toISOString(),
+        sourceFileName: sourceFileName.slice(0, 120),
+        points: metrics.points,
+        waypoints,
+        distanceKm: metrics.distanceKm,
+        elevationGainM: metrics.elevationGainM,
+        elevationLossM: metrics.elevationLossM,
+        minElevationM: metrics.minElevationM,
+        maxElevationM: metrics.maxElevationM,
+        estimatedMinutes: metrics.estimatedMinutes,
+        isLoop: linearOverride !== undefined ? !linearOverride : metrics.isLoop,
+        bounds: metrics.bounds,
+      };
+
+      res.json(importedRoute);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to import GPX route.';
+      res.status(502).json({ error: `Could not import route from ${provider}: ${msg}` });
+    }
   });
 
   // --- Admin auth & Member management ---

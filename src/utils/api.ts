@@ -1,4 +1,14 @@
-import type { GpxRoute, Member, MemberPublic, Walk } from '../types';
+import type {
+  AuthSession,
+  GpxImportRef,
+  GpxRoute,
+  GpxSearchResponse,
+  Member,
+  MemberPublic,
+  StatusUpdateResponse,
+  Walk,
+  WalkStatus,
+} from '../types';
 
 export interface BootstrapResponse {
   walks: Walk[];
@@ -11,6 +21,12 @@ export interface AdminStatusResponse {
   configured: boolean;
   envOverride: boolean;
   authenticated: boolean;
+}
+
+export interface MemberLoginResponse {
+  token: string;
+  role: 'member';
+  member: MemberPublic;
 }
 
 function getAppBasePath(): string {
@@ -89,28 +105,134 @@ async function requestJson<T>(
 export const api = {
   bootstrap: () => requestJson<BootstrapResponse>('/api/bootstrap'),
 
-  createWalk: (walk: Walk) =>
-    requestJson<Walk>('/api/walks', {
+  authLogin: (email: string, id: string) =>
+    requestJson<MemberLoginResponse>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify(walk),
+      body: JSON.stringify({ email, id }),
     }),
 
-  updateWalk: (walk: Walk) =>
-    requestJson<Walk>(`/api/walks/${encodeURIComponent(walk.id)}`, {
-      method: 'PUT',
-      body: JSON.stringify(walk),
-    }),
+  authMe: (token: string) => requestJson<AuthSession>('/api/auth/me', {}, token),
 
-  deleteWalk: (walkId: string) =>
-    requestJson<{ ok: boolean }>(`/api/walks/${encodeURIComponent(walkId)}`, {
-      method: 'DELETE',
-    }),
+  authLogout: (token: string) =>
+    requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }, token),
 
-  toggleInterest: (walkId: string, memberName: string) =>
-    requestJson<Walk>(`/api/walks/${encodeURIComponent(walkId)}/interest`, {
-      method: 'POST',
-      body: JSON.stringify({ memberName }),
-    }),
+  createWalk: (walk: Walk, token?: string | null) =>
+    requestJson<Walk>(
+      '/api/walks',
+      {
+        method: 'POST',
+        body: JSON.stringify(walk),
+      },
+      token
+    ),
+
+  updateWalk: (
+    walk: Walk,
+    token?: string | null,
+    options?: { notifyInterested?: boolean; updateNote?: string }
+  ) =>
+    requestJson<StatusUpdateResponse>(
+      `/api/walks/${encodeURIComponent(walk.id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...walk,
+          ...(options?.notifyInterested !== undefined ? { notifyInterested: options.notifyInterested } : {}),
+          ...(options?.updateNote ? { updateNote: options.updateNote } : {}),
+        }),
+      },
+      token
+    ),
+
+  updateWalkStatus: (
+    walkId: string,
+    payload: { status: WalkStatus; note?: string; notifyInterested?: boolean },
+    token?: string | null
+  ) =>
+    requestJson<StatusUpdateResponse>(
+      `/api/walks/${encodeURIComponent(walkId)}/status`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      token
+    ),
+
+  deleteWalk: (walkId: string, token?: string | null) =>
+    requestJson<{ ok: boolean }>(
+      `/api/walks/${encodeURIComponent(walkId)}`,
+      { method: 'DELETE' },
+      token
+    ),
+
+  toggleInterest: (walkId: string, memberName: string, token?: string | null) =>
+    requestJson<Walk>(
+      `/api/walks/${encodeURIComponent(walkId)}/interest`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ memberName }),
+      },
+      token
+    ),
+
+  addWalkComment: (walkId: string, body: string, token?: string | null) =>
+    requestJson<Walk>(
+      `/api/walks/${encodeURIComponent(walkId)}/comments`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ body }),
+      },
+      token
+    ),
+
+  deleteWalkComment: (walkId: string, commentId: string, token?: string | null) =>
+    requestJson<Walk>(
+      `/api/walks/${encodeURIComponent(walkId)}/comments/${encodeURIComponent(commentId)}`,
+      {
+        method: 'DELETE',
+      },
+      token
+    ),
+
+  searchGpxRoutes: (
+    params: {
+      lat: number;
+      lng: number;
+      q?: string;
+      radiusKm?: number;
+      gpsLat?: number;
+      gpsLng?: number;
+    },
+    token?: string | null
+  ) => {
+    const qs = new URLSearchParams({
+      lat: String(params.lat),
+      lng: String(params.lng),
+      ...(params.q ? { q: params.q } : {}),
+      ...(params.radiusKm ? { radiusKm: String(params.radiusKm) } : {}),
+      ...(typeof params.gpsLat === 'number' && typeof params.gpsLng === 'number'
+        ? { gpsLat: String(params.gpsLat), gpsLng: String(params.gpsLng) }
+        : {}),
+    });
+    return requestJson<GpxSearchResponse>(`/api/gpx/search?${qs.toString()}`, {}, token);
+  },
+
+  importExternalGpx: (
+    payload: {
+      importRef: GpxImportRef;
+      regionHint?: string;
+      nameHint?: string;
+    },
+    token?: string | null
+  ) =>
+    requestJson<GpxRoute>(
+      '/api/gpx/import',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      token
+    ),
 
   createRoute: (route: GpxRoute) =>
     requestJson<GpxRoute>('/api/routes', {

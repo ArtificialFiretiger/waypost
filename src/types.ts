@@ -52,6 +52,38 @@ export interface GpxRoute {
   isSample?: boolean;
 }
 
+export type WalkStatus = 'scheduled' | 'cancelled';
+
+export interface WalkComment {
+  id: string;
+  authorName: string;
+  authorId?: string;
+  isAdmin?: boolean;
+  body: string;
+  createdAt: string; // ISO string
+}
+
+export interface WalkChangeItem {
+  field: string;
+  label: string;
+  from: string;
+  to: string;
+}
+
+export interface WalkHistoryEntry {
+  id: string;
+  type: 'created' | 'edited' | 'status';
+  actorName: string;
+  actorId?: string;
+  isAdmin?: boolean;
+  at: string; // ISO string
+  summary: string;
+  note?: string;
+  changes?: WalkChangeItem[];
+  notifiedCount?: number;
+  emailRequested?: boolean;
+}
+
 export interface Walk {
   id: string;
   title: string;
@@ -68,9 +100,15 @@ export interface Walk {
   description: string;
   routeId?: string;
   interestedMembers: string[];
+  comments?: WalkComment[];
+  history?: WalkHistoryEntry[];
   coverImage?: string;
   createdBy: string;
+  createdById?: string;
   createdAt: string;
+  status?: WalkStatus;
+  statusNote?: string;
+  statusUpdatedAt?: string;
   isSample?: boolean;
 }
 
@@ -84,9 +122,77 @@ export interface Member extends MemberPublic {
   createdAt: string;
 }
 
+export interface AuthSession {
+  role: 'admin' | 'member';
+  member: MemberPublic | null;
+}
+
+export interface EmailNotificationResult {
+  requested: boolean;
+  recipientCount: number;
+  sentCount: number;
+  skippedNames: string[];
+  method: 'php-mail' | 'none' | 'unavailable';
+  message: string;
+  mailtoHref?: string;
+}
+
+export interface StatusUpdateResponse {
+  walk: Walk;
+  emailNotification: EmailNotificationResult | null;
+}
+
+export type WalkUpdateResponse = StatusUpdateResponse;
+
 export interface ClubData {
   walkerName: string;
   walks: Walk[];
   routes: GpxRoute[];
   unitSystem: 'km' | 'mi';
+}
+
+export type GpxSourceProvider =
+  | 'waymarked-trails'
+  | 'osm-traces'
+  | 'visugpx'
+  | 'hiking-republic'
+  | 'overpass'
+  | 'club';
+
+export interface GpxImportRef {
+  provider: GpxSourceProvider;
+  id: string;
+}
+
+export interface ExternalGpxSearchResult {
+  id: string;
+  source: GpxSourceProvider;
+  sourceLabel: string;
+  name: string;
+  region: string;
+  description: string;
+  distanceKm: number | null;
+  elevationGainM: number | null;
+  isLoop: boolean | null;
+  start: LatLngPoint | null;
+  distanceFromPinKm: number | null;
+  distanceFromGpsKm?: number | null;
+  difficulty?: Difficulty;
+  externalUrl?: string;
+  importRef: GpxImportRef;
+}
+
+export interface GpxSourceStatus {
+  source: GpxSourceProvider;
+  label: string;
+  count: number;
+  status: 'ok' | 'empty' | 'unavailable';
+}
+
+export interface GpxSearchResponse {
+  results: ExternalGpxSearchResult[];
+  sources: GpxSourceStatus[];
+  searchCenter?: LatLngPoint;
+  gpsCenter?: LatLngPoint | null;
+  radiusKm?: number;
 }

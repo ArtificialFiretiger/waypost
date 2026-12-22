@@ -1,6 +1,6 @@
 {
   "name": "Waypost",
   "description": "Organise group walks with date, time, leader, and location, let members mark interest, and upload GPX files to map and share favourite hiking routes.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["geolocation"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

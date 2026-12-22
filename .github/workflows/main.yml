@@ -20,7 +20,13 @@ jobs:
         run: npm install
 
       - name: Build Vite
-        run: npm run build
+        env:
+          VITE_GOOGLE_MAPS_API_KEY: ${{ secrets.VITE_GOOGLE_MAPS_API_KEY }}
+        run: |
+          if [ -z "$VITE_GOOGLE_MAPS_API_KEY" ]; then
+            echo "::warning::VITE_GOOGLE_MAPS_API_KEY secret is not set — deployed app will fall back to the route schematic preview."
+          fi
+          npm run build
 
       - name: Verify build
         run: |

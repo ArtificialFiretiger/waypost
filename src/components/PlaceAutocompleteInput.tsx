@@ -10,6 +10,8 @@ interface PlaceAutocompleteInputProps {
   placeholder?: string;
   id?: string;
   apiAvailable: boolean;
+  /** Optional GPS or map-pin coordinate to bias autocomplete suggestions nearby. */
+  biasLocation?: LatLngPoint | null;
 }
 
 /**
@@ -22,20 +24,23 @@ function PlacesAutocompleteInner({
   onSelectPlace,
   placeholder,
   id,
+  biasLocation,
 }: Omit<PlaceAutocompleteInputProps, 'apiAvailable'>) {
   const placesLib = useMapsLibrary('places');
   const sessionTokenRef = useRef<google.maps.places.AutocompleteSessionToken | null>(null);
   const lastFetchedKeyRef = useRef<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const userEditedRef = useRef(false);
 
   const [suggestions, setSuggestions] = useState<google.maps.places.AutocompleteSuggestion[]>([]);
   const [open, setOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
-  const skipNextFetchRef = useRef(false);
 
   const trimmed = value.trim();
+  const biasLat = biasLocation && Number.isFinite(biasLocation.lat) ? biasLocation.lat : null;
+  const biasLng = biasLocation && Number.isFinite(biasLocation.lng) ? biasLocation.lng : null;
 
   useEffect(() => {
     function handleOutsideClick(e: MouseEvent) {
@@ -50,20 +55,26 @@ function PlacesAutocompleteInner({
   useEffect(() => {
     if (!placesLib) return;
 
-    if (skipNextFetchRef.current) {
-      skipNextFetchRef.current = false;
+    // Only fetch when the user actually types (not on Edit Walk mount or GPS pin updates)
+    if (!userEditedRef.current) {
+      setSuggestions([]);
+      setOpen(false);
+      setError(null);
+      setIsLoading(false);
       return;
     }
 
     if (trimmed.length < 3) {
       lastFetchedKeyRef.current = null;
       setSuggestions([]);
+      setOpen(false);
       setError(null);
       setIsLoading(false);
       return;
     }
 
-    const requestKey = `${trimmed}::${retryCount}`;
+    const biasKey = biasLat !== null && biasLng !== null ? `${biasLat.toFixed(3)},${biasLng.toFixed(3)}` : 'none';
+    const requestKey = `${trimmed}::${biasKey}::${retryCount}`;
     if (lastFetchedKeyRef.current === requestKey) return;
 
     let cancelled = false;
@@ -81,15 +92,27 @@ function PlacesAutocompleteInner({
       setIsLoading(true);
       setError(null);
 
-      AutocompleteSuggestion.fetchAutocompleteSuggestions({
+      const request: google.maps.places.AutocompleteRequest = {
         input: trimmed,
         sessionToken: sessionTokenRef.current,
-      })
+        ...(biasLat !== null && biasLng !== null
+          ? {
+              locationBias: {
+                center: { lat: biasLat, lng: biasLng },
+                radius: 25000,
+              },
+              origin: { lat: biasLat, lng: biasLng },
+            }
+          : {}),
+      };
+
+      AutocompleteSuggestion.fetchAutocompleteSuggestions(request)
         .then((res) => {
           if (cancelled) return;
           completed = true;
-          setSuggestions(res.suggestions ?? []);
-          setOpen((res.suggestions ?? []).length > 0);
+          const next = res.suggestions ?? [];
+          setSuggestions(next);
+          setOpen(next.length > 0);
           setIsLoading(false);
         })
         .catch((err: unknown) => {
@@ -119,7 +142,7 @@ function PlacesAutocompleteInner({
         setIsLoading(false);
       }
     };
-  }, [placesLib, trimmed, retryCount]);
+  }, [placesLib, trimmed, biasLat, biasLng, retryCount]);
 
   const handleChoose = useCallback(
     async (suggestion: google.maps.places.AutocompleteSuggestion) => {
@@ -127,7 +150,7 @@ function PlacesAutocompleteInner({
       if (!pred) return;
 
       const fallbackText = pred.text?.text ?? '';
-      skipNextFetchRef.current = true;
+      userEditedRef.current = false;
       setOpen(false);
       setSuggestions([]);
       onChange(fallbackText);
@@ -171,11 +194,12 @@ function PlacesAutocompleteInner({
           type="text"
           value={value}
           onChange={(e) => {
+            userEditedRef.current = true;
             onChange(e.target.value);
             if (!open && suggestions.length > 0) setOpen(true);
           }}
           onFocus={() => {
-            if (suggestions.length > 0) setOpen(true);
+            if (userEditedRef.current && suggestions.length > 0) setOpen(true);
           }}
           placeholder={placeholder}
           className="w-full rounded-lg border border-[#D4DAD2] bg-white py-2.5 pr-3 pl-9 text-sm text-[#17201B] placeholder:text-[#7A877F] focus:border-[#1F5A3F] focus:outline-none focus:ring-2 focus:ring-[#1F5A3F]/15"
@@ -193,6 +217,7 @@ function PlacesAutocompleteInner({
           <button
             type="button"
             onClick={() => {
+              userEditedRef.current = true;
               lastFetchedKeyRef.current = null;
               setError(null);
               setRetryCount((c) => c + 1);
@@ -238,6 +263,7 @@ export function PlaceAutocompleteInput({
   placeholder = 'Search trailhead, car park, or town',
   id = 'walk-location-input',
   apiAvailable,
+  biasLocation,
 }: PlaceAutocompleteInputProps) {
   if (!apiAvailable) {
     return (
@@ -262,6 +288,7 @@ export function PlaceAutocompleteInput({
       onSelectPlace={onSelectPlace}
       placeholder={placeholder}
       id={id}
+      biasLocation={biasLocation}
     />
   );
 }

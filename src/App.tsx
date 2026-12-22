@@ -1,32 +1,32 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
-import { Calendar, Check, MapPin, Plus, Route, Upload, Users } from 'lucide-react';
+import { Calendar, Check, Mail, MapPin, Plus, Route, Upload, Users, X } from 'lucide-react';
 import { COVER_IMAGES } from './data/seed';
 import { AdminView } from './components/AdminView';
 import { FallbackImage } from './components/FallbackImage';
 import { MapAtlasView } from './components/MapAtlasView';
+import { MemberLoginModal } from './components/MemberLoginModal';
 import { MyWalksView } from './components/MyWalksView';
 import { OrganiseWalkModal } from './components/OrganiseWalkModal';
 import { RoutesView } from './components/RoutesView';
 import { WalkDetailModal } from './components/WalkDetailModal';
-import type { ClubData, Difficulty, GpxRoute, MemberPublic, NavTab, Walk } from './types';
+import type { ClubData, Difficulty, GpxRoute, MemberPublic, NavTab, Walk, WalkStatus } from './types';
 import { api } from './utils/api';
 import { formatDistance, formatDuration, formatElevation, formatWalkDate } from './utils/gpx';
 
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() ?? '';
 const PREFS_KEY = 'waypost-ui-prefs-v1';
 
-function loadUiPrefs(): { walkerName: string; unitSystem: 'km' | 'mi' } {
+function loadUiPrefs(): { unitSystem: 'km' | 'mi' } {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return { walkerName: 'Mike Griffin', unitSystem: 'km' };
-    const parsed = JSON.parse(raw) as { walkerName?: string; unitSystem?: string };
+    if (!raw) return { unitSystem: 'km' };
+    const parsed = JSON.parse(raw) as { unitSystem?: string };
     return {
-      walkerName: parsed.walkerName?.trim() || 'Mike Griffin',
       unitSystem: parsed.unitSystem === 'mi' ? 'mi' : 'km',
     };
   } catch {
-    return { walkerName: 'Mike Griffin', unitSystem: 'km' };
+    return { unitSystem: 'km' };
   }
 }
 
@@ -35,15 +35,21 @@ export default function App() {
 
   const [walks, setWalks] = useState<Walk[]>([]);
   const [routes, setRoutes] = useState<GpxRoute[]>([]);
-  const [members, setMembers] = useState<MemberPublic[]>([]);
+  const [, setMembers] = useState<MemberPublic[]>([]);
   const [loading, setLoading] = useState(true);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [statusFeedback, setStatusFeedback] = useState<{
+    message: string;
+    mailtoHref?: string;
+    isError?: boolean;
+  } | null>(null);
 
-  const [walkerName, setWalkerName] = useState(initialPrefs.walkerName);
   const [unitSystem, setUnitSystem] = useState<'km' | 'mi'>(initialPrefs.unitSystem);
 
-  // Admin session token held strictly in React memory (never persisted to localStorage)
+  // Auth session tokens held strictly in React memory (never persisted to localStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [memberToken, setMemberToken] = useState<string | null>(null);
+  const [currentMember, setCurrentMember] = useState<MemberPublic | null>(null);
 
   const [activeTab, setActiveTab] = useState<NavTab>('walks');
   const [openUploadOnRoutes, setOpenUploadOnRoutes] = useState(false);
@@ -55,15 +61,62 @@ export default function App() {
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | Difficulty>('All');
   const [sortBy, setSortBy] = useState<'soonest' | 'popular' | 'distance'>('soonest');
 
-  // Inline walker name quick edit
-  const [editingName, setEditingName] = useState(false);
-  const [draftName, setDraftName] = useState(initialPrefs.walkerName);
-
   // Modals
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [loginReason, setLoginReason] = useState<string | null>(null);
   const [organiseOpen, setOrganiseOpen] = useState(false);
   const [editingWalk, setEditingWalk] = useState<Walk | null>(null);
   const [preselectedRouteId, setPreselectedRouteId] = useState<string | null>(null);
   const [detailWalkId, setDetailWalkId] = useState<string | null>(null);
+
+  const isAdmin = Boolean(adminToken);
+  const activeToken = adminToken ?? memberToken;
+  const walkerName = currentMember?.name ?? (isAdmin ? 'Admin' : '');
+
+  const canManageWalk = useCallback(
+    (walk: Walk): boolean => {
+      if (isAdmin) return true;
+      if (!currentMember) return false;
+      const memberNameLower = currentMember.name.trim().toLowerCase();
+      if (walk.createdById && walk.createdById === currentMember.id) return true;
+      if (walk.createdBy.trim().toLowerCase() === memberNameLower) return true;
+      if (walk.leader.trim().toLowerCase() === memberNameLower) return true;
+      return false;
+    },
+    [isAdmin, currentMember]
+  );
+
+  const openSignIn = useCallback((reason?: string) => {
+    setLoginReason(reason ?? null);
+    setLoginOpen(true);
+  }, []);
+
+  const requireSignedIn = useCallback(
+    (reason: string): boolean => {
+      if (activeToken) return true;
+      openSignIn(reason);
+      return false;
+    },
+    [activeToken, openSignIn]
+  );
+
+  const handleSignOut = useCallback(async () => {
+    const prevAdmin = adminToken;
+    const prevMember = memberToken;
+    setAdminToken(null);
+    setMemberToken(null);
+    setCurrentMember(null);
+    try {
+      if (prevAdmin) await api.adminLogout(prevAdmin);
+    } catch {
+      // Ignore logout network error
+    }
+    try {
+      if (prevMember) await api.authLogout(prevMember);
+    } catch {
+      // Ignore logout network error
+    }
+  }, [adminToken, memberToken]);
 
   useEffect(() => {
     const handleQuota = () => setQuotaExceeded(true);
@@ -73,11 +126,11 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify({ walkerName, unitSystem }));
+      localStorage.setItem(PREFS_KEY, JSON.stringify({ unitSystem }));
     } catch {
       // Ignore storage failures
     }
-  }, [walkerName, unitSystem]);
+  }, [unitSystem]);
 
   const fetchBootstrap = useCallback(async () => {
     setLoading(true);
@@ -102,37 +155,98 @@ export default function App() {
 
   const apiAvailable = Boolean(MAPS_API_KEY) && !quotaExceeded;
 
-  const updateWalkerName = useCallback((nextName: string) => {
-    const cleaned = nextName.trim();
-    if (!cleaned) return;
-    setWalkerName(cleaned);
-    setDraftName(cleaned);
-    setEditingName(false);
-  }, []);
-
   const handleToggleInterest = useCallback(
     async (walkId: string) => {
+      if (!requireSignedIn('Sign in with your member email and ID to mark interest in a walk.')) {
+        return;
+      }
       setServerError(null);
       try {
-        const updated = await api.toggleInterest(walkId, walkerName);
+        const updated = await api.toggleInterest(walkId, walkerName, activeToken);
         setWalks((prev) => prev.map((w) => (w.id === walkId ? updated : w)));
       } catch (err) {
         setServerError(err instanceof Error ? err.message : 'Could not update interest on server.');
       }
     },
-    [walkerName]
+    [activeToken, requireSignedIn, walkerName]
+  );
+
+  const handleUpdateWalkStatus = useCallback(
+    async (walkId: string, status: WalkStatus, note: string, notifyInterested: boolean) => {
+      if (!requireSignedIn('Sign in to update the status of a walk.')) {
+        return;
+      }
+      setServerError(null);
+      setStatusFeedback(null);
+      try {
+        const res = await api.updateWalkStatus(
+          walkId,
+          { status, note, notifyInterested },
+          activeToken
+        );
+        setWalks((prev) => prev.map((w) => (w.id === walkId ? res.walk : w)));
+        const label = status === 'cancelled' ? 'cancelled' : 'scheduled';
+        const mailto =
+          res.emailNotification?.mailtoHref &&
+          res.emailNotification.mailtoHref.startsWith('mailto:')
+            ? res.emailNotification.mailtoHref
+            : undefined;
+        setStatusFeedback({
+          message: res.emailNotification?.message
+            ? `Walk marked ${label}. ${res.emailNotification.message}`
+            : `Walk marked ${label}.`,
+          mailtoHref: mailto,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Could not update walk status.';
+        setStatusFeedback({ message: msg, isError: true });
+      }
+    },
+    [activeToken, requireSignedIn]
   );
 
   const handleSaveWalk = useCallback(
-    async (saved: Walk, newlyUploadedRoute?: GpxRoute) => {
+    async (
+      saved: Walk,
+      newlyUploadedRoute?: GpxRoute,
+      editNotifyOption?: { notifyInterested: boolean; note: string }
+    ) => {
+      if (!requireSignedIn('Sign in with your member email and ID to save a walk.')) {
+        return;
+      }
       setServerError(null);
+      setStatusFeedback(null);
       try {
         if (newlyUploadedRoute) {
           const savedRoute = await api.createRoute(newlyUploadedRoute);
           setRoutes((prev) => [savedRoute, ...prev.filter((r) => r.id !== savedRoute.id)]);
         }
         const exists = walks.some((w) => w.id === saved.id);
-        const persisted = exists ? await api.updateWalk(saved) : await api.createWalk(saved);
+        let persisted: Walk;
+
+        if (exists) {
+          const res = await api.updateWalk(saved, activeToken, {
+            notifyInterested: editNotifyOption?.notifyInterested ?? false,
+            updateNote: editNotifyOption?.note ?? '',
+          });
+          persisted = res.walk;
+          if (res.emailNotification) {
+            const mailto =
+              res.emailNotification.mailtoHref &&
+              res.emailNotification.mailtoHref.startsWith('mailto:')
+                ? res.emailNotification.mailtoHref
+                : undefined;
+            setStatusFeedback({
+              message: `Walk updated. ${res.emailNotification.message}`,
+              mailtoHref: mailto,
+            });
+          } else {
+            setStatusFeedback({ message: 'Walk changes saved to the schedule and update trail.' });
+          }
+        } else {
+          persisted = await api.createWalk(saved, activeToken);
+        }
+
         setWalks((prev) =>
           exists
             ? prev.map((w) => (w.id === persisted.id ? persisted : w))
@@ -145,18 +259,47 @@ export default function App() {
         setPreselectedRouteId(null);
       }
     },
-    [walks]
+    [activeToken, requireSignedIn, walks]
   );
 
-  const handleDeleteWalk = useCallback(async (walkId: string) => {
-    setServerError(null);
-    try {
-      await api.deleteWalk(walkId);
-      setWalks((prev) => prev.filter((w) => w.id !== walkId));
-    } catch (err) {
-      setServerError(err instanceof Error ? err.message : 'Could not delete walk.');
-    }
-  }, []);
+  const handleDeleteWalk = useCallback(
+    async (walkId: string) => {
+      if (!requireSignedIn('Sign in to delete a walk.')) {
+        return;
+      }
+      setServerError(null);
+      try {
+        await api.deleteWalk(walkId, activeToken);
+        setWalks((prev) => prev.filter((w) => w.id !== walkId));
+        setDetailWalkId((cur) => (cur === walkId ? null : cur));
+      } catch (err) {
+        setServerError(err instanceof Error ? err.message : 'Could not delete walk.');
+      }
+    },
+    [activeToken, requireSignedIn]
+  );
+
+  const handleAddComment = useCallback(
+    async (walkId: string, body: string) => {
+      if (!requireSignedIn('Sign in with your member email and ID to post a comment.')) {
+        return;
+      }
+      const updated = await api.addWalkComment(walkId, body, activeToken);
+      setWalks((prev) => prev.map((w) => (w.id === walkId ? updated : w)));
+    },
+    [activeToken, requireSignedIn]
+  );
+
+  const handleDeleteComment = useCallback(
+    async (walkId: string, commentId: string) => {
+      if (!requireSignedIn('Sign in to delete a comment.')) {
+        return;
+      }
+      const updated = await api.deleteWalkComment(walkId, commentId, activeToken);
+      setWalks((prev) => prev.map((w) => (w.id === walkId ? updated : w)));
+    },
+    [activeToken, requireSignedIn]
+  );
 
   const handleAddRoute = useCallback(async (route: GpxRoute) => {
     setServerError(null);
@@ -219,6 +362,9 @@ export default function App() {
     : null;
 
   const openNewWalkModal = (routeId?: string) => {
+    if (!requireSignedIn('Sign in with your member email and ID to organise a walk.')) {
+      return;
+    }
     setEditingWalk(null);
     setPreselectedRouteId(routeId ?? null);
     setOrganiseOpen(true);
@@ -343,6 +489,36 @@ export default function App() {
         </div>
       )}
 
+      {statusFeedback && (
+        <div
+          role={statusFeedback.isError ? 'alert' : 'status'}
+          className={`flex flex-wrap items-center justify-center gap-3 border-b px-5 py-2.5 text-center text-xs sm:text-sm ${
+            statusFeedback.isError
+              ? 'border-[#EBC7C2] bg-[#FBECEB] text-[#8E2B1E]'
+              : 'border-[#CFE0D5] bg-[#EDF5F0] text-[#1D4E38]'
+          }`}
+        >
+          <span>{statusFeedback.message}</span>
+          {statusFeedback.mailtoHref && (
+            <a
+              href={statusFeedback.mailtoHref}
+              className="inline-flex items-center gap-1 font-semibold underline hover:opacity-80"
+            >
+              <Mail className="h-3.5 w-3.5" />
+              <span>Open email draft</span>
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => setStatusFeedback(null)}
+            aria-label="Dismiss notification"
+            className="rounded p-0.5 hover:bg-black/5"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {activeTab === 'walks' && (
         <main className="mx-auto max-w-[1280px] px-5 py-8 sm:px-8">
           <section className="grid items-stretch gap-8 overflow-hidden rounded-2xl border border-[#DCE1DA] bg-white lg:grid-cols-12">
@@ -379,68 +555,59 @@ export default function App() {
               </div>
 
               <div className="mt-8 border-t border-[#EAECE7] pt-4 text-xs text-[#64736A]">
-                {editingName ? (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      updateWalkerName(draftName);
-                    }}
-                    className="flex flex-wrap items-center gap-2"
+                <div className="flex flex-wrap items-center gap-2">
+                  {isAdmin ? (
+                    <>
+                      <span>
+                        Signed in as <strong className="font-medium text-[#17201B]">Admin</strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleSignOut()}
+                        className="font-medium text-[#1F5A3F] hover:underline"
+                      >
+                        Sign out
+                      </button>
+                    </>
+                  ) : currentMember ? (
+                    <>
+                      <span>
+                        Signed in as{' '}
+                        <strong className="font-medium text-[#17201B]">{currentMember.name}</strong>{' '}
+                        <span className="font-mono text-[#526058]">(ID {currentMember.id})</span>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleSignOut()}
+                        className="font-medium text-[#1F5A3F] hover:underline"
+                      >
+                        Sign out
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span>Browsing as guest</span>
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        onClick={() => openSignIn()}
+                        className="font-medium text-[#1F5A3F] hover:underline"
+                      >
+                        Sign in
+                      </button>
+                    </>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => setUnitSystem((u) => (u === 'km' ? 'mi' : 'km'))}
+                    className="hover:text-[#17201B]"
                   >
-                    <label htmlFor="quick-walker-name" className="text-[#526058]">
-                      Acting as:
-                    </label>
-                    <input
-                      id="quick-walker-name"
-                      type="text"
-                      autoFocus
-                      value={draftName}
-                      onChange={(e) => setDraftName(e.target.value)}
-                      className="w-44 rounded-md border border-[#CBD3C9] bg-white px-2.5 py-1 text-xs text-[#17201B] focus:border-[#1F5A3F] focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      className="rounded-md bg-[#1F5A3F] px-2.5 py-1 text-xs font-medium text-white"
-                    >
-                      Save
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDraftName(walkerName);
-                        setEditingName(false);
-                      }}
-                      className="px-2 py-1 text-xs text-[#526058] hover:text-[#17201B]"
-                    >
-                      Cancel
-                    </button>
-                  </form>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span>
-                      Walking as <strong className="font-medium text-[#17201B]">{walkerName}</strong>
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDraftName(walkerName);
-                        setEditingName(true);
-                      }}
-                      className="font-medium text-[#1F5A3F] hover:underline"
-                    >
-                      Change name
-                    </button>
-                    <span aria-hidden="true">·</span>
-                    <button
-                      type="button"
-                      onClick={() => setUnitSystem((u) => (u === 'km' ? 'mi' : 'km'))}
-                      className="hover:text-[#17201B]"
-                    >
-                      Units: {unitSystem}
-                    </button>
-                  </div>
-                )}
+                    Units: {unitSystem}
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -554,7 +721,10 @@ export default function App() {
             ) : (
               <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
                 {filteredWalks.map((walk) => {
-                  const isInterested = walk.interestedMembers.includes(walkerName);
+                  const isInterested = Boolean(
+                    walkerName && walk.interestedMembers.includes(walkerName)
+                  );
+                  const isCancelled = walk.status === 'cancelled';
                   const linkedRoute = walk.routeId
                     ? routes.find((r) => r.id === walk.routeId)
                     : null;
@@ -562,7 +732,11 @@ export default function App() {
                   return (
                     <article
                       key={walk.id}
-                      className="group flex flex-col overflow-hidden rounded-xl border border-[#DCE1DA] bg-white transition-colors hover:border-[#B6C2B5]"
+                      className={`group flex flex-col overflow-hidden rounded-xl border transition-colors ${
+                        isCancelled
+                          ? 'border-[#E8CFCB] bg-[#FDF5F4] hover:border-[#D9ABA4]'
+                          : 'border-[#DCE1DA] bg-white hover:border-[#B6C2B5]'
+                      }`}
                     >
                       <button
                         type="button"
@@ -572,7 +746,9 @@ export default function App() {
                         <FallbackImage
                           src={walk.coverImage}
                           alt={walk.title}
-                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                          className={`h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
+                            isCancelled ? 'opacity-65 grayscale-[35%]' : ''
+                          }`}
                         />
                       </button>
 
@@ -583,6 +759,12 @@ export default function App() {
                           <span className="tabular-nums">{walk.time}</span>
                           <span aria-hidden="true"> · </span>
                           <span>{walk.difficulty}</span>
+                          {isCancelled && (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <span className="font-medium text-[#A63A2B]">Cancelled</span>
+                            </>
+                          )}
                         </p>
 
                         <button
@@ -590,7 +772,13 @@ export default function App() {
                           onClick={() => setDetailWalkId(walk.id)}
                           className="mt-1.5 text-left"
                         >
-                          <h3 className="text-lg font-semibold leading-snug text-[#17201B] transition-colors group-hover:text-[#1F5A3F]">
+                          <h3
+                            className={`text-lg font-semibold leading-snug transition-colors ${
+                              isCancelled
+                                ? 'text-[#6D4742] line-through decoration-[#A63A2B]/60'
+                                : 'text-[#17201B] group-hover:text-[#1F5A3F]'
+                            }`}
+                          >
                             {walk.title}
                           </h3>
                         </button>
@@ -619,6 +807,18 @@ export default function App() {
                         <div className="mt-auto flex items-center justify-between gap-2 border-t border-[#EAECE7] pt-4">
                           <span className="text-xs text-[#526058] tabular-nums">
                             {walk.interestedMembers.length} interested
+                            {(walk.comments?.length ?? 0) > 0 && (
+                              <>
+                                <span aria-hidden="true"> · </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setDetailWalkId(walk.id)}
+                                  className="hover:text-[#1F5A3F] hover:underline"
+                                >
+                                  {walk.comments!.length} comment{walk.comments!.length === 1 ? '' : 's'}
+                                </button>
+                              </>
+                            )}
                           </span>
                           <button
                             type="button"
@@ -675,8 +875,11 @@ export default function App() {
       {activeTab === 'my-walks' && (
         <MyWalksView
           clubData={clubData}
-          members={members}
-          onUpdateWalkerName={updateWalkerName}
+          currentMember={currentMember}
+          isAdmin={isAdmin}
+          canManageWalk={canManageWalk}
+          onOpenSignIn={() => openSignIn()}
+          onSignOut={() => void handleSignOut()}
           onUpdateUnit={setUnitSystem}
           onOpenWalk={(walk) => setDetailWalkId(walk.id)}
           onToggleInterest={(id) => void handleToggleInterest(id)}
@@ -709,6 +912,27 @@ export default function App() {
         </footer>
       )}
 
+      <MemberLoginModal
+        open={loginOpen}
+        reason={loginReason}
+        onClose={() => {
+          setLoginOpen(false);
+          setLoginReason(null);
+        }}
+        onSignedIn={({ token, member }) => {
+          setMemberToken(token);
+          setCurrentMember(member);
+          setLoginReason(null);
+        }}
+        onOpenAdmin={() => {
+          setLoginOpen(false);
+          setLoginReason(null);
+          setDetailWalkId(null);
+          setOrganiseOpen(false);
+          setActiveTab('admin');
+        }}
+      />
+
       <OrganiseWalkModal
         open={organiseOpen}
         onClose={() => {
@@ -717,28 +941,40 @@ export default function App() {
           setPreselectedRouteId(null);
         }}
         walkerName={walkerName}
+        authToken={activeToken}
         routes={routes}
         editingWalk={editingWalk}
         preselectedRouteId={preselectedRouteId}
         unit={unitSystem}
         apiAvailable={apiAvailable}
-        onSaveWalk={(w, r) => void handleSaveWalk(w, r)}
+        onSaveWalk={(w, r, statusEmailOption) => void handleSaveWalk(w, r, statusEmailOption)}
       />
 
       <WalkDetailModal
         walk={detailWalk}
         route={detailRoute}
         walkerName={walkerName}
+        currentMemberId={currentMember?.id ?? null}
+        isSignedIn={Boolean(activeToken)}
         unit={unitSystem}
         apiAvailable={apiAvailable}
+        canManage={detailWalk ? canManageWalk(detailWalk) : false}
+        isAdmin={isAdmin}
         onClose={() => setDetailWalkId(null)}
+        onOpenSignIn={(reason) => openSignIn(reason)}
         onToggleInterest={(id) => void handleToggleInterest(id)}
         onEdit={(walk) => {
+          if (!canManageWalk(walk)) return;
           setDetailWalkId(null);
           setEditingWalk(walk);
           setOrganiseOpen(true);
         }}
         onDelete={(id) => void handleDeleteWalk(id)}
+        onUpdateStatus={(id, status, note, notifyInterested) =>
+          handleUpdateWalkStatus(id, status, note, notifyInterested)
+        }
+        onAddComment={handleAddComment}
+        onDeleteComment={handleDeleteComment}
       />
     </div>
   );

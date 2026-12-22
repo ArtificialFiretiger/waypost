@@ -5,6 +5,7 @@ import {
   Map as GoogleMap,
   useAdvancedMarkerRef,
   useMap,
+  useMapsLibrary,
 } from '@vis.gl/react-google-maps';
 import { Compass, Layers, LocateFixed, MapPin, Mountain } from 'lucide-react';
 import type { GpxPoint, GpxRoute, GpxWaypoint, LatLngPoint, Walk } from '../types';
@@ -32,6 +33,10 @@ export interface RouteMapProps {
   pickable?: boolean;
   pickedLocation?: LatLngPoint | null;
   onPickLocation?: (coords: LatLngPoint) => void;
+  /** Optional callback invoked after reverse-geocoding a clicked map coordinate. */
+  onResolvedPickLocation?: (place: { name: string; address: string; coordinates: LatLngPoint }) => void;
+  /** Optional one-shot pan/zoom target (e.g. after clicking Locate me). */
+  focusLocation?: { lat: number; lng: number; nonce: number } | null;
   /** CSS height class or pixel height for container (mandatory non-zero height). */
   heightClassName?: string;
   unit?: 'km' | 'mi';
@@ -144,11 +149,13 @@ function MapViewportController({
   fitKey,
   boundsPoints,
   mapTypeId,
+  focusLocation,
   onRegisterFit,
 }: {
   fitKey: string;
   boundsPoints: LatLngPoint[];
   mapTypeId: MapLayerType;
+  focusLocation?: { lat: number; lng: number; nonce: number } | null;
   onRegisterFit: (fn: () => void) => void;
 }) {
   const map = useMap();
@@ -188,6 +195,99 @@ function MapViewportController({
     fitNow();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [map, fitKey]);
+
+  useEffect(() => {
+    if (!map || !focusLocation) return;
+    map.panTo({ lat: focusLocation.lat, lng: focusLocation.lng });
+    map.setZoom(15);
+  }, [map, focusLocation]);
+
+  return null;
+}
+
+const PLUS_CODE_RE = /^[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,}/i;
+
+function pickBestPlaceName(results: google.maps.GeocoderResult[], coords: LatLngPoint): {
+  name: string;
+  address: string;
+} {
+  const usable = results.filter((r) => {
+    const first = (r.formatted_address ?? '').split(',')[0]?.trim() ?? '';
+    return first !== '' && !PLUS_CODE_RE.test(first);
+  });
+  const pool = usable.length > 0 ? usable : results;
+  if (pool.length === 0) {
+    return { name: `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`, address: '' };
+  }
+
+  // Prefer natural features, parks, POIs, or street-level results over huge administrative regions
+  const preferredTypes = [
+    'point_of_interest',
+    'park',
+    'natural_feature',
+    'establishment',
+    'premise',
+    'street_address',
+    'route',
+    'neighborhood',
+    'sublocality',
+    'locality',
+  ];
+  let best = pool[0];
+  for (const t of preferredTypes) {
+    const match = pool.find((r) => r.types?.includes(t));
+    if (match) {
+      best = match;
+      break;
+    }
+  }
+
+  const address = (best.formatted_address ?? '').trim();
+  const segments = address
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s !== '' && !PLUS_CODE_RE.test(s));
+
+  const name =
+    segments.length >= 2
+      ? `${segments[0]}, ${segments[1]}`
+      : segments[0] || `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`;
+
+  return { name, address };
+}
+
+/** Loads the Geocoding library only when pickable is true inside <APIProvider>. */
+function MapReverseGeocoder({
+  register,
+}: {
+  register: (
+    fn: ((coords: LatLngPoint) => Promise<{ name: string; address: string }>) | null
+  ) => void;
+}) {
+  const geocodingLib = useMapsLibrary('geocoding');
+  const geocoderRef = useRef<google.maps.Geocoder | null>(null);
+
+  useEffect(() => {
+    if (!geocodingLib) {
+      geocoderRef.current = null;
+      register(null);
+      return;
+    }
+    const geocoder = new geocodingLib.Geocoder();
+    geocoderRef.current = geocoder;
+    register(async (coords: LatLngPoint) => {
+      try {
+        const res = await geocoder.geocode({ location: coords });
+        return pickBestPlaceName(res.results ?? [], coords);
+      } catch {
+        return { name: `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`, address: '' };
+      }
+    });
+    return () => {
+      geocoderRef.current = null;
+      register(null);
+    };
+  }, [geocodingLib, register]);
 
   return null;
 }
@@ -428,6 +528,8 @@ export function RouteMap({
   pickable = false,
   pickedLocation = null,
   onPickLocation,
+  onResolvedPickLocation,
+  focusLocation = null,
   heightClassName = 'h-[420px]',
   unit = 'km',
   apiAvailable = true,
@@ -437,6 +539,17 @@ export function RouteMap({
 }: RouteMapProps) {
   const [mapTypeId, setMapTypeId] = useState<MapLayerType>('terrain');
   const fitFnRef = useRef<(() => void) | null>(null);
+  const reverseGeocodeRef = useRef<
+    ((coords: LatLngPoint) => Promise<{ name: string; address: string }>) | null
+  >(null);
+  const pickSeqRef = useRef(0);
+
+  const registerReverseGeocoder = useCallback(
+    (fn: ((coords: LatLngPoint) => Promise<{ name: string; address: string }>) | null) => {
+      reverseGeocodeRef.current = fn;
+    },
+    []
+  );
 
   const activePoints = useMemo(() => {
     if (previewPoints && previewPoints.length >= 2) return previewPoints;
@@ -475,10 +588,14 @@ export function RouteMap({
       return `preview:${previewPoints.length}:${previewPoints[0].lat.toFixed(4)}:${previewPoints[0].lng.toFixed(4)}`;
     }
     if (activeRoute) return `route:${activeRoute.id}`;
-    if (pickedLocation) return `pick:${pickedLocation.lat.toFixed(4)}:${pickedLocation.lng.toFixed(4)}`;
+    if (pickedLocation) {
+      return pickable
+        ? 'pick:initial'
+        : `pick:${pickedLocation.lat.toFixed(4)}:${pickedLocation.lng.toFixed(4)}`;
+    }
     if (selectedWalkId && secondaryRoutes.length === 0) return `walk:${selectedWalkId}`;
     return `all:${walks.length}`;
-  }, [previewPoints, activeRoute, pickedLocation, selectedWalkId, walks.length, secondaryRoutes.length]);
+  }, [previewPoints, activeRoute, pickedLocation, pickable, selectedWalkId, walks.length, secondaryRoutes.length]);
 
   const hoveredPoint =
     activePoints && hoveredPointIndex !== null && activePoints[hoveredPointIndex]
@@ -524,17 +641,37 @@ export function RouteMap({
         style={{ width: '100%', height: '100%' }}
         onClick={(ev) => {
           if (pickable && onPickLocation && ev.detail.latLng) {
-            onPickLocation({
+            const coords: LatLngPoint = {
               lat: Number(ev.detail.latLng.lat.toFixed(6)),
               lng: Number(ev.detail.latLng.lng.toFixed(6)),
-            });
+            };
+            onPickLocation(coords);
+            if (onResolvedPickLocation) {
+              const seq = ++pickSeqRef.current;
+              const geocoder = reverseGeocodeRef.current;
+              if (geocoder) {
+                void geocoder(coords).then((resolved) => {
+                  if (pickSeqRef.current !== seq) return;
+                  onResolvedPickLocation({ ...resolved, coordinates: coords });
+                });
+              } else {
+                onResolvedPickLocation({
+                  name: `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`,
+                  address: '',
+                  coordinates: coords,
+                });
+              }
+            }
           }
         }}
       >
+        {pickable && <MapReverseGeocoder register={registerReverseGeocoder} />}
+
         <MapViewportController
           fitKey={fitKey}
           boundsPoints={boundsPoints}
           mapTypeId={mapTypeId}
+          focusLocation={focusLocation}
           onRegisterFit={handleRegisterFit}
         />
 

@@ -1,0 +1,157 @@
+[
+  {
+    "id": "walk-1797866136120",
+    "title": "cb",
+    "date": "2026-12-28",
+    "time": "09:30",
+    "leader": "Mike Griffin",
+    "locationName": "Castle of Biron",
+    "meetingPoint": "Château de Biron, 24540 Biron, France",
+    "coordinates": {
+      "lat": 44.631877,
+      "lng": 0.871823
+    },
+    "difficulty": "Moderate",
+    "distanceKm": 8.5,
+    "elevationGainM": 240,
+    "estimatedMinutes": 125,
+    "description": "",
+    "interestedMembers": [
+      "Mike Griffin"
+    ],
+    "coverImage": "/src/assets/images/walk_valley_loop_1797848377192.jpg",
+    "createdBy": "Mike Griffin",
+    "createdAt": "2026-12-21T15:15:36.120Z"
+  },
+  {
+    "id": "walk-1797865477091",
+    "title": "test",
+    "date": "2026-12-28",
+    "time": "09:30",
+    "leader": "Mike Griffin",
+    "locationName": "Current location",
+    "meetingPoint": "",
+    "coordinates": {
+      "lat": 44.795429,
+      "lng": 1.087889
+    },
+    "difficulty": "Moderate",
+    "distanceKm": 8.5,
+    "elevationGainM": 240,
+    "estimatedMinutes": 125,
+    "description": "",
+    "interestedMembers": [],
+    "coverImage": "/src/assets/images/walk_valley_loop_1797848377192.jpg",
+    "createdBy": "Mike Griffin",
+    "createdAt": "2026-12-21T15:04:37.091Z"
+  },
+  {
+    "id": "walk-1",
+    "title": "Boxing Day Ridge Ramble",
+    "date": "2026-12-26",
+    "time": "09:30",
+    "leader": "Martin Hale",
+    "locationName": "Grisedale Valley Trailhead",
+    "meetingPoint": "Opposite the wooden footpath signpost by the bridge (bring warm layers & flask).",
+    "coordinates": {
+      "lat": 54.516,
+      "lng": -2.922977
+    },
+    "difficulty": "Strenuous",
+    "distanceKm": 16.283,
+    "elevationGainM": 676.111,
+    "estimatedMinutes": 265,
+    "description": "A crisp post-holiday ridge walk climbing steadily to the saddle for morning views before dropping gently back down the tarn path. Waterproof boots recommended.",
+    "routeId": "route-ridge-loop",
+    "interestedMembers": [
+      "Martin Hale",
+      "Clara Hughes",
+      "Priya Patel"
+    ],
+    "coverImage": "/src/assets/images/hero_ridge_trail_1797848376850.jpg",
+    "createdBy": "Martin Hale",
+    "createdAt": "2026-12-18T10:00:00.000Z",
+    "comments": []
+  },
+  {
+    "id": "walk-2",
+    "title": "Winter Pine & Fern Morning",
+    "date": "2026-12-29",
+    "time": "10:00",
+    "leader": "Priya Patel",
+    "locationName": "Pine Track Forestry Layby",
+    "meetingPoint": "Gravel layby near the green timber barrier.",
+    "coordinates": {
+      "lat": 53.394,
+      "lng": -1.710175
+    },
+    "difficulty": "Easy",
+    "distanceKm": 8.41,
+    "elevationGainM": 129,
+    "estimatedMinutes": 115,
+    "description": "Relaxed social pace under evergreen cover — good option if weather is blustery. We usually stop at the village tea room afterwards.",
+    "routeId": "route-pine-hollow",
+    "interestedMembers": [
+      "Priya Patel",
+      "Hannah Reed"
+    ],
+    "coverImage": "/src/assets/images/walk_pine_forest_1797848378642.jpg",
+    "createdBy": "Priya Patel",
+    "createdAt": "2026-12-18T15:30:00.000Z",
+    "isSample": true
+  },
+  {
+    "id": "walk-3",
+    "title": "Headland & Cove Breeze Walk",
+    "date": "2027-01-02",
+    "time": "09:45",
+    "leader": "Clara Hughes",
+    "locationName": "Headland Coast Path Gate",
+    "meetingPoint": "Coastal path noticeboard overlooking the slipway.",
+    "coordinates": {
+      "lat": 50.642,
+      "lng": -4.744423
+    },
+    "difficulty": "Moderate",
+    "distanceKm": 12.31,
+    "elevationGainM": 226,
+    "estimatedMinutes": 170,
+    "description": "Brisk sea-air circular with short punchy steps into the cove and wide coastal horizons along the return path.",
+    "routeId": "route-coastal-headland",
+    "interestedMembers": [
+      "Clara Hughes",
+      "Martin Hale"
+    ],
+    "coverImage": "/src/assets/images/walk_coastal_path_1797848376740.jpg",
+    "createdBy": "Clara Hughes",
+    "createdAt": "2026-12-19T08:15:00.000Z",
+    "isSample": true
+  },
+  {
+    "id": "walk-4",
+    "title": "Packhorse Bridge & Dale Loop",
+    "date": "2027-01-06",
+    "time": "10:15",
+    "leader": "Hannah Reed",
+    "locationName": "Old Packhorse Bridge",
+    "meetingPoint": "Western approach next to the drystone sheepfold.",
+    "coordinates": {
+      "lat": 54.185,
+      "lng": -2.053539
+    },
+    "difficulty": "Moderate",
+    "distanceKm": 10.99,
+    "elevationGainM": 261,
+    "estimatedMinutes": 160,
+    "description": "Gentle river flats paired with an open moorland contour path. Dogs on leads welcome through the sheep pasture.",
+    "routeId": "route-valley-bridge",
+    "interestedMembers": [
+      "Hannah Reed",
+      "Mike Griffin"
+    ],
+    "coverImage": "/src/assets/images/walk_valley_loop_1797848377192.jpg",
+    "createdBy": "Hannah Reed",
+    "createdAt": "2026-12-20T12:00:00.000Z",
+    "isSample": true
+  }
+]
