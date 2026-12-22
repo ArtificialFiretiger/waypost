@@ -313,15 +313,32 @@ export default function App() {
     [activeToken, requireSignedIn]
   );
 
-  const handleAddRoute = useCallback(async (route: GpxRoute) => {
+  const handleAddRoute = useCallback(async (route: GpxRoute): Promise<GpxRoute | null> => {
     setServerError(null);
     try {
       const saved = await api.createRoute(route);
       setRoutes((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
+      return saved;
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Could not save GPX route.');
+      return null;
     }
   }, []);
+
+  const handleCreateWalkFromRoute = useCallback(
+    async (route: GpxRoute) => {
+      if (!requireSignedIn('Sign in with your member email and ID to turn this GPX route into a walk.')) {
+        return;
+      }
+      const saved = await handleAddRoute(route);
+      if (saved) {
+        setEditingWalk(null);
+        setPreselectedRouteId(saved.id);
+        setOrganiseOpen(true);
+      }
+    },
+    [handleAddRoute, requireSignedIn]
+  );
 
   const handleDeleteRoute = useCallback(async (routeId: string) => {
     setServerError(null);
@@ -903,9 +920,12 @@ export default function App() {
           walks={walks}
           routes={routes}
           walkerName={walkerName}
+          authToken={activeToken}
           unit={unitSystem}
           onOpenWalk={(walk) => setDetailWalkId(walk.id)}
           onToggleInterest={(id) => void handleToggleInterest(id)}
+          onSaveRoute={handleAddRoute}
+          onCreateWalkFromRoute={handleCreateWalkFromRoute}
         />
       )}
 

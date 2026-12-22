@@ -58,6 +58,22 @@ export interface RouteMapProps {
   authToken?: string | null;
   /** Optional one-shot pan/zoom target (e.g. after clicking Locate me). */
   focusLocation?: { lat: number; lng: number; nonce: number } | null;
+  /** Incrementing nonce to trigger an explicit fitBounds from parent controls. */
+  fitSequence?: number;
+  /** Interactive GPX waypoint editor props. */
+  editorActive?: boolean;
+  editorPoints?: Array<{ lat: number; lng: number; name?: string; ele?: number }>;
+  /** Full stitched path (snapped trails/roads or straight legs) connecting editorPoints. */
+  editorPathPoints?: Array<{ lat: number; lng: number; ele?: number }>;
+  /** Optional return leg path when editorIsLoop is enabled. */
+  editorReturnPoints?: Array<{ lat: number; lng: number; ele?: number }>;
+  /** Optional downsampled track aligned 1:1 with ElevationChart hover index in editor mode. */
+  editorScrubPoints?: Array<{ lat: number; lng: number; ele?: number }>;
+  editorIsLoop?: boolean;
+  selectedEditorIndex?: number | null;
+  onEditorAddPoint?: (coords: LatLngPoint) => void;
+  onEditorMovePoint?: (index: number, coords: LatLngPoint) => void;
+  onSelectEditorPoint?: (index: number) => void;
   /** CSS height class or pixel height for container (mandatory non-zero height). */
   heightClassName?: string;
   unit?: 'km' | 'mi';
@@ -93,6 +109,35 @@ function createWaypointElement(name: string): HTMLDivElement {
   span.className = 'max-w-[100px] truncate';
   span.textContent = name;
   wrap.appendChild(span);
+  return wrap;
+}
+
+function createEditorWaypointElement(
+  index: number,
+  name: string | undefined,
+  isSelected: boolean
+): HTMLDivElement {
+  const wrap = document.createElement('div');
+  wrap.className = 'relative h-7 w-7 cursor-grab active:cursor-grabbing';
+
+  const badge = document.createElement('div');
+  const bg = isSelected
+    ? 'bg-[#B4691E] ring-4 ring-[#B4691E]/25 scale-110'
+    : index === 0
+      ? 'bg-[#1F5A3F]'
+      : 'bg-[#2C3E35]';
+  badge.className = `flex h-7 w-7 items-center justify-center rounded-full border-2 border-white text-[11px] font-semibold text-white shadow-md transition-transform ${bg}`;
+  badge.textContent = String(index + 1);
+  wrap.appendChild(badge);
+
+  if (name && name.trim()) {
+    const label = document.createElement('span');
+    label.className =
+      'pointer-events-none absolute top-1/2 left-8 -translate-y-1/2 max-w-[120px] truncate rounded-md border border-[#DCE1DA] bg-white/95 px-1.5 py-0.5 text-[11px] font-medium text-[#17201B] shadow-xs';
+    label.textContent = name.trim();
+    wrap.appendChild(label);
+  }
+
   return wrap;
 }
 
@@ -134,6 +179,17 @@ export function RouteMap({
   onResolvedPickLocation,
   authToken = null,
   focusLocation = null,
+  fitSequence = 0,
+  editorActive = false,
+  editorPoints = [],
+  editorPathPoints,
+  editorReturnPoints,
+  editorScrubPoints,
+  editorIsLoop = false,
+  selectedEditorIndex = null,
+  onEditorAddPoint,
+  onEditorMovePoint,
+  onSelectEditorPoint,
   heightClassName = 'h-[420px]',
   unit = 'km',
   defaultCenter = { lat: 53.8, lng: -2.5 },
@@ -149,22 +205,31 @@ export function RouteMap({
   const activeLayerRef = useRef<L.LayerGroup | null>(null);
   const walkMarkersLayerRef = useRef<L.LayerGroup | null>(null);
   const overlayLayerRef = useRef<L.LayerGroup | null>(null);
+  const editorLayerRef = useRef<L.LayerGroup | null>(null);
   const hoverMarkerRef = useRef<L.Marker | null>(null);
 
   const pickSeqRef = useRef(0);
   const pickableRef = useRef(pickable);
+  const editorActiveRef = useRef(editorActive);
   const onPickLocationRef = useRef(onPickLocation);
   const onResolvedPickLocationRef = useRef(onResolvedPickLocation);
   const onSelectWalkRef = useRef(onSelectWalk);
   const onSelectRouteRef = useRef(onSelectRoute);
+  const onEditorAddPointRef = useRef(onEditorAddPoint);
+  const onEditorMovePointRef = useRef(onEditorMovePoint);
+  const onSelectEditorPointRef = useRef(onSelectEditorPoint);
   const authTokenRef = useRef(authToken);
 
   useEffect(() => {
     pickableRef.current = pickable;
+    editorActiveRef.current = editorActive;
     onPickLocationRef.current = onPickLocation;
     onResolvedPickLocationRef.current = onResolvedPickLocation;
     onSelectWalkRef.current = onSelectWalk;
     onSelectRouteRef.current = onSelectRoute;
+    onEditorAddPointRef.current = onEditorAddPoint;
+    onEditorMovePointRef.current = onEditorMovePoint;
+    onSelectEditorPointRef.current = onSelectEditorPoint;
     authTokenRef.current = authToken;
   });
 
@@ -180,6 +245,19 @@ export function RouteMap({
   }, [activeRoute, previewWaypoints]);
 
   const boundsPoints = useMemo<LatLngPoint[]>(() => {
+    if (editorActive && editorPathPoints && editorPathPoints.length > 0) {
+      const step = Math.max(1, Math.floor(editorPathPoints.length / 24));
+      const pts: LatLngPoint[] = [];
+      for (let i = 0; i < editorPathPoints.length; i += step) {
+        pts.push({ lat: editorPathPoints[i].lat, lng: editorPathPoints[i].lng });
+      }
+      const last = editorPathPoints[editorPathPoints.length - 1];
+      pts.push({ lat: last.lat, lng: last.lng });
+      return pts;
+    }
+    if (editorActive && editorPoints.length > 0) {
+      return editorPoints.map((p) => ({ lat: p.lat, lng: p.lng }));
+    }
     if (activePoints && activePoints.length > 0) {
       const step = Math.max(1, Math.floor(activePoints.length / 24));
       const pts: LatLngPoint[] = [];
@@ -197,7 +275,16 @@ export function RouteMap({
       return walks.map((w) => w.coordinates);
     }
     return [];
-  }, [activePoints, pickedLocation, walks, selectedWalkId, secondaryRoutes.length]);
+  }, [
+    editorActive,
+    editorPathPoints,
+    editorPoints,
+    activePoints,
+    pickedLocation,
+    walks,
+    selectedWalkId,
+    secondaryRoutes.length,
+  ]);
 
   const boundsPointsRef = useRef(boundsPoints);
   useEffect(() => {
@@ -205,6 +292,9 @@ export function RouteMap({
   }, [boundsPoints]);
 
   const fitKey = useMemo(() => {
+    if (editorActive) {
+      return 'editor:manual';
+    }
     if (previewPoints && previewPoints.length > 0) {
       return `preview:${previewPoints.length}:${previewPoints[0].lat.toFixed(4)}:${previewPoints[0].lng.toFixed(4)}`;
     }
@@ -216,11 +306,19 @@ export function RouteMap({
     }
     if (selectedWalkId && secondaryRoutes.length === 0) return `walk:${selectedWalkId}`;
     return `all:${walks.length}`;
-  }, [previewPoints, activeRoute, pickedLocation, pickable, selectedWalkId, walks.length, secondaryRoutes.length]);
+  }, [editorActive, previewPoints, activeRoute, pickedLocation, pickable, selectedWalkId, walks.length, secondaryRoutes.length]);
+
+  const scrubSourcePoints = editorActive
+    ? editorScrubPoints && editorScrubPoints.length > 1
+      ? editorScrubPoints
+      : editorPathPoints && editorPathPoints.length > 1
+        ? editorPathPoints
+        : null
+    : activePoints;
 
   const hoveredPoint =
-    activePoints && hoveredPointIndex !== null && activePoints[hoveredPointIndex]
-      ? activePoints[hoveredPointIndex]
+    scrubSourcePoints && hoveredPointIndex !== null && scrubSourcePoints[hoveredPointIndex]
+      ? scrubSourcePoints[hoveredPointIndex]
       : null;
 
   const startPoint = activePoints && activePoints.length > 0 ? activePoints[0] : null;
@@ -269,6 +367,7 @@ export function RouteMap({
     const activeGroup = L.layerGroup().addTo(map);
     const walkGroup = L.layerGroup().addTo(map);
     const overlayGroup = L.layerGroup().addTo(map);
+    const editorGroup = L.layerGroup().addTo(map);
 
     mapRef.current = map;
     tileLayerRef.current = tiles;
@@ -276,13 +375,20 @@ export function RouteMap({
     activeLayerRef.current = activeGroup;
     walkMarkersLayerRef.current = walkGroup;
     overlayLayerRef.current = overlayGroup;
+    editorLayerRef.current = editorGroup;
 
     const handleMapClick = (ev: L.LeafletMouseEvent) => {
-      if (!pickableRef.current || !onPickLocationRef.current) return;
       const coords: LatLngPoint = {
         lat: Number(ev.latlng.lat.toFixed(6)),
         lng: Number(ev.latlng.lng.toFixed(6)),
       };
+
+      if (editorActiveRef.current && onEditorAddPointRef.current) {
+        onEditorAddPointRef.current(coords);
+        return;
+      }
+
+      if (!pickableRef.current || !onPickLocationRef.current) return;
       onPickLocationRef.current(coords);
       if (onResolvedPickLocationRef.current) {
         const seq = ++pickSeqRef.current;
@@ -325,6 +431,7 @@ export function RouteMap({
       activeLayerRef.current = null;
       walkMarkersLayerRef.current = null;
       overlayLayerRef.current = null;
+      editorLayerRef.current = null;
     };
     // Intentionally initialised once; subsequent center/zoom changes are driven by fitKey & focusLocation
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -351,14 +458,14 @@ export function RouteMap({
     }
   }, [mapLayer]);
 
-  // Cursor hint when map is pickable
+  // Cursor hint when map is pickable or editing waypoints
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    el.style.cursor = pickable ? 'crosshair' : '';
-  }, [pickable]);
+    el.style.cursor = pickable || editorActive ? 'crosshair' : '';
+  }, [pickable, editorActive]);
 
-  // Auto-fit map view when fitKey changes (never on pickable pin click)
+  // Auto-fit map view when fitKey changes (never on pickable pin click or editor clicks)
   useEffect(() => {
     if (!mapRef.current || !fitKey) return;
     fitNow();
@@ -367,6 +474,12 @@ export function RouteMap({
     });
     return () => window.cancelAnimationFrame(rafId);
   }, [fitKey, fitNow]);
+
+  // Explicit parent-triggered fit (e.g. loading an existing GPX route into editor)
+  useEffect(() => {
+    if (!mapRef.current || !fitSequence) return;
+    fitNow();
+  }, [fitSequence, fitNow]);
 
   // One-shot pan/zoom focus (e.g. Locate me or Place suggestion chosen)
   useEffect(() => {
@@ -521,6 +634,96 @@ export function RouteMap({
     }
   }, [pickedLocation, startPoint, endPoint, activeWaypoints, unit]);
 
+  // Render interactive GPX Editor waypoints & live snapped/direct polyline
+  useEffect(() => {
+    const group = editorLayerRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    if (!editorActive || editorPoints.length === 0) return;
+
+    const lineSource =
+      editorPathPoints && editorPathPoints.length >= 2 ? editorPathPoints : editorPoints;
+
+    if (lineSource.length >= 2) {
+      const latlngs = lineSource.map((p) => [p.lat, p.lng] as [number, number]);
+      L.polyline(latlngs, {
+        color: '#FFFFFF',
+        opacity: 0.92,
+        weight: 7,
+        interactive: false,
+      }).addTo(group);
+
+      L.polyline(latlngs, {
+        color: '#1F5A3F',
+        opacity: 0.96,
+        weight: 4,
+        interactive: false,
+      }).addTo(group);
+
+      if (editorIsLoop && editorPoints.length >= 2) {
+        const returnSource =
+          editorReturnPoints && editorReturnPoints.length >= 2
+            ? editorReturnPoints
+            : [editorPoints[editorPoints.length - 1], editorPoints[0]];
+        const returnLeg = returnSource.map((p) => [p.lat, p.lng] as [number, number]);
+        L.polyline(returnLeg, {
+          color: '#FFFFFF',
+          opacity: 0.85,
+          weight: 6,
+          dashArray: '7 6',
+          interactive: false,
+        }).addTo(group);
+        L.polyline(returnLeg, {
+          color: '#1F5A3F',
+          opacity: 0.9,
+          weight: 3.5,
+          dashArray: '7 6',
+          interactive: false,
+        }).addTo(group);
+      }
+    }
+
+    editorPoints.forEach((pt, idx) => {
+      const isSelected = idx === selectedEditorIndex;
+      const icon = L.divIcon({
+        className: 'bg-transparent border-0',
+        html: createEditorWaypointElement(idx, pt.name, isSelected),
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
+      });
+
+      const marker = L.marker([pt.lat, pt.lng], {
+        icon,
+        draggable: true,
+        title: pt.name?.trim() || `Waypoint ${idx + 1}`,
+        zIndexOffset: isSelected ? 700 : 620,
+      });
+
+      marker.on('click', (ev) => {
+        L.DomEvent.stopPropagation(ev);
+        onSelectEditorPointRef.current?.(idx);
+      });
+
+      marker.on('dragend', () => {
+        const ll = marker.getLatLng();
+        onEditorMovePointRef.current?.(idx, {
+          lat: Number(ll.lat.toFixed(6)),
+          lng: Number(ll.lng.toFixed(6)),
+        });
+      });
+
+      marker.addTo(group);
+    });
+  }, [
+    editorActive,
+    editorPoints,
+    editorPathPoints,
+    editorReturnPoints,
+    editorIsLoop,
+    selectedEditorIndex,
+  ]);
+
   // Render hovered elevation scrub dot without redrawing other overlays
   useEffect(() => {
     const map = mapRef.current;
@@ -599,10 +802,14 @@ export function RouteMap({
         )}
       </div>
 
-      {pickable && (
+      {(editorActive || pickable) && (
         <div className="pointer-events-none absolute bottom-3 left-3 z-[450] flex items-center gap-1.5 rounded-lg border border-[#D8DDD5] bg-white/95 px-2.5 py-1.5 text-xs text-[#17201B] shadow-xs">
           <Layers className="h-3.5 w-3.5 text-[#1F5A3F]" />
-          <span>Click anywhere on the map to move the start pin</span>
+          <span>
+            {editorActive
+              ? 'Click map to add waypoint · Drag numbered pins to adjust'
+              : 'Click anywhere on the map to move the start pin'}
+          </span>
         </div>
       )}
     </div>

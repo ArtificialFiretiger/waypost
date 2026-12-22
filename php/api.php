@@ -758,6 +758,9 @@ const ALLOWED_GPX_HOSTS = [
     'api.opentopodata.org',
     'photon.komoot.io',
     'nominatim.openstreetmap.org',
+    'routing.openstreetmap.de',
+    'brouter.de',
+    'router.project-osrm.org',
 ];
 const VISUGPX_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const VISUGPX_REFERER = 'https://www.visugpx.com/bibliotheque/';
@@ -2169,6 +2172,172 @@ if ($method === 'GET' && $route === '/api/places/reverse') {
         'name' => $fallbackName,
         'address' => '',
         'coordinates' => $coordsOut,
+    ]);
+}
+
+if ($method === 'POST' && $route === '/api/routes/snap') {
+    $body = readJsonBody();
+    $profile = is_string($body['profile'] ?? null) ? $body['profile'] : 'trail';
+    if (!in_array($profile, ['trail', 'cycle', 'road'], true)) {
+        respond(400, ['error' => 'Profile must be trail, cycle, or road.']);
+    }
+
+    $rawPoints = $body['points'] ?? null;
+    if (!is_array($rawPoints) || count($rawPoints) < 2 || count($rawPoints) > 25) {
+        respond(400, ['error' => 'Between 2 and 25 waypoint coordinates are required.']);
+    }
+
+    $points = [];
+    foreach ($rawPoints as $item) {
+        if (!is_array($item) || !is_numeric($item['lat'] ?? null) || !is_numeric($item['lng'] ?? null)) {
+            respond(400, ['error' => 'Each waypoint must include valid lat and lng.']);
+        }
+        $lat = (float) $item['lat'];
+        $lng = (float) $item['lng'];
+        if ($lat < -90.0 || $lat > 90.0 || $lng < -180.0 || $lng > 180.0) {
+            respond(400, ['error' => 'Waypoint coordinates are out of range.']);
+        }
+        $points[] = ['lat' => round($lat, 6), 'lng' => round($lng, 6)];
+    }
+
+    $spanKm = 0.0;
+    for ($i = 1; $i < count($points); $i++) {
+        $spanKm += gpxHaversineKm($points[$i - 1]['lat'], $points[$i - 1]['lng'], $points[$i]['lat'], $points[$i]['lng']);
+    }
+    if ($spanKm > 500.0) {
+        respond(400, ['error' => 'Waypoints span too far (max 500 km per snap request).']);
+    }
+
+    $downsample = function (array $pts, int $maxPts = 900): array {
+        $count = count($pts);
+        if ($count <= $maxPts) {
+            return $pts;
+        }
+        $out = [];
+        $step = ($count - 1) / ($maxPts - 1);
+        for ($i = 0; $i < $maxPts; $i++) {
+            $out[] = $pts[(int) round($i * $step)];
+        }
+        return $out;
+    };
+
+    $tryBrouter = function (string $brouterProfile) use ($points, $downsample): ?array {
+        $lonlats = implode('|', array_map(
+            fn ($p) => number_format($p['lng'], 6, '.', '') . ',' . number_format($p['lat'], 6, '.', ''),
+            $points
+        ));
+        $url = 'https://brouter.de/brouter?lonlats=' . rawurlencode($lonlats)
+            . '&profile=' . rawurlencode($brouterProfile)
+            . '&alternativeidx=0&format=geojson';
+        $resp = fetchExternalSingle([
+            'url' => $url,
+            'timeout' => 3,
+            'accept' => 'application/json, */*;q=0.8',
+        ]);
+        if (!$resp['ok']) {
+            return null;
+        }
+        $data = json_decode($resp['body'], true);
+        $coords = $data['features'][0]['geometry']['coordinates'] ?? null;
+        if (!is_array($coords) || count($coords) < 2) {
+            return null;
+        }
+        $out = [];
+        $hasEle = false;
+        foreach ($coords as $c) {
+            if (!is_array($c) || count($c) < 2 || !is_numeric($c[0] ?? null) || !is_numeric($c[1] ?? null)) {
+                continue;
+            }
+            $pt = [
+                'lat' => round((float) $c[1], 6),
+                'lng' => round((float) $c[0], 6),
+            ];
+            if (isset($c[2]) && is_numeric($c[2])) {
+                $pt['ele'] = round((float) $c[2], 1);
+                $hasEle = true;
+            }
+            $out[] = $pt;
+        }
+        if (count($out) < 2) {
+            return null;
+        }
+        return [
+            'points' => $downsample($out),
+            'provider' => 'brouter-' . $brouterProfile,
+            'hasElevation' => $hasEle,
+        ];
+    };
+
+    $tryOsrm = function (string $prefix, string $label) use ($points, $downsample): ?array {
+        $segment = implode(';', array_map(
+            fn ($p) => number_format($p['lng'], 6, '.', '') . ',' . number_format($p['lat'], 6, '.', ''),
+            $points
+        ));
+        $url = $prefix . $segment . '?overview=full&geometries=geojson&steps=false';
+        $resp = fetchExternalSingle([
+            'url' => $url,
+            'timeout' => 8,
+            'accept' => 'application/json, */*;q=0.8',
+        ]);
+        if (!$resp['ok']) {
+            return null;
+        }
+        $data = json_decode($resp['body'], true);
+        if (($data['code'] ?? '') !== 'Ok') {
+            return null;
+        }
+        $coords = $data['routes'][0]['geometry']['coordinates'] ?? null;
+        if (!is_array($coords) || count($coords) < 2) {
+            return null;
+        }
+        $out = [];
+        foreach ($coords as $c) {
+            if (!is_array($c) || count($c) < 2 || !is_numeric($c[0] ?? null) || !is_numeric($c[1] ?? null)) {
+                continue;
+            }
+            $out[] = [
+                'lat' => round((float) $c[1], 6),
+                'lng' => round((float) $c[0], 6),
+            ];
+        }
+        if (count($out) < 2) {
+            return null;
+        }
+        return [
+            'points' => $downsample($out),
+            'provider' => $label,
+            'hasElevation' => false,
+        ];
+    };
+
+    $snapped = null;
+    if ($profile === 'trail') {
+        $snapped = $tryBrouter('hiking-beta')
+            ?? $tryOsrm('https://routing.openstreetmap.de/routed-foot/route/v1/foot/', 'osrm-foot');
+    } elseif ($profile === 'cycle') {
+        $snapped = $tryBrouter('trekking')
+            ?? $tryOsrm('https://routing.openstreetmap.de/routed-bike/route/v1/bicycle/', 'osrm-bike');
+    } else {
+        $snapped = $tryOsrm('https://routing.openstreetmap.de/routed-car/route/v1/driving/', 'osrm-car')
+            ?? $tryOsrm('https://router.project-osrm.org/route/v1/driving/', 'osrm-driving');
+    }
+
+    if ($snapped !== null) {
+        respond(200, [
+            'snapped' => true,
+            'profile' => $profile,
+            'provider' => $snapped['provider'],
+            'hasElevation' => $snapped['hasElevation'],
+            'points' => $snapped['points'],
+        ]);
+    }
+
+    respond(200, [
+        'snapped' => false,
+        'profile' => $profile,
+        'provider' => 'direct',
+        'hasElevation' => false,
+        'points' => $points,
     ]);
 }
 

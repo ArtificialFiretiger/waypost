@@ -1078,6 +1078,9 @@ const ALLOWED_GPX_HOSTS = new Set([
   'api.opentopodata.org',
   'photon.komoot.io',
   'nominatim.openstreetmap.org',
+  'routing.openstreetmap.de',
+  'brouter.de',
+  'router.project-osrm.org',
 ]);
 
 const VISUGPX_FETCH_HEADERS = {
@@ -2443,6 +2446,258 @@ async function startServer() {
       name: fallbackName,
       address: '',
       coordinates: coordsOut,
+    });
+  });
+
+  // --- OpenStreetMap Trail, Path & Road Snap Routing (GPX Editor) ---
+  const snapRateBuckets = new Map<string, number[]>();
+
+  function checkSnapRateLimit(ip: string): boolean {
+    const now = Date.now();
+    const cutoff = now - 60_000;
+    const prev = (snapRateBuckets.get(ip) ?? []).filter((ts) => ts > cutoff);
+    if (prev.length >= 90) {
+      snapRateBuckets.set(ip, prev);
+      return false;
+    }
+    prev.push(now);
+    snapRateBuckets.set(ip, prev);
+    if (snapRateBuckets.size > 500) {
+      for (const [k, stamps] of snapRateBuckets.entries()) {
+        if (stamps.every((ts) => ts <= cutoff)) {
+          snapRateBuckets.delete(k);
+        }
+      }
+    }
+    return true;
+  }
+
+  function downsampleSnapPoints<T>(pts: T[], maxPts = 900): T[] {
+    if (pts.length <= maxPts) return pts;
+    const out: T[] = [];
+    const step = (pts.length - 1) / (maxPts - 1);
+    for (let i = 0; i < maxPts; i++) {
+      out.push(pts[Math.round(i * step)]);
+    }
+    return out;
+  }
+
+  interface SnapPointOut {
+    lat: number;
+    lng: number;
+    ele?: number;
+  }
+
+  async function snapWithBrouter(
+    pts: Array<{ lat: number; lng: number }>,
+    brouterProfile: 'hiking-beta' | 'trekking'
+  ): Promise<{ points: SnapPointOut[]; provider: string; hasElevation: boolean } | null> {
+    const lonlats = pts.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join('|');
+    const url = `https://brouter.de/brouter?lonlats=${encodeURIComponent(lonlats)}&profile=${brouterProfile}&alternativeidx=0&format=geojson`;
+    const data = await fetchAllowlistedJson<{
+      features?: Array<{
+        geometry?: { coordinates?: unknown[] };
+      }>;
+    }>(url, { timeoutMs: 3200 });
+
+    const coords = data.features?.[0]?.geometry?.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) return null;
+
+    const out: SnapPointOut[] = [];
+    let hasElevation = false;
+    for (const c of coords) {
+      if (!Array.isArray(c) || c.length < 2) continue;
+      const lng = Number(c[0]);
+      const lat = Number(c[1]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      const eleRaw = c.length >= 3 ? Number(c[2]) : NaN;
+      const ele = Number.isFinite(eleRaw) ? Math.round(eleRaw * 10) / 10 : undefined;
+      if (ele !== undefined) hasElevation = true;
+      out.push({
+        lat: Number(lat.toFixed(6)),
+        lng: Number(lng.toFixed(6)),
+        ...(ele !== undefined ? { ele } : {}),
+      });
+    }
+    if (out.length < 2) return null;
+    return {
+      points: downsampleSnapPoints(out),
+      provider: `brouter-${brouterProfile}`,
+      hasElevation,
+    };
+  }
+
+  async function snapWithOsrm(
+    urlPrefix: string,
+    providerLabel: string,
+    pts: Array<{ lat: number; lng: number }>
+  ): Promise<{ points: SnapPointOut[]; provider: string; hasElevation: boolean } | null> {
+    const coordsSegment = pts.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
+    const url = `${urlPrefix}${coordsSegment}?overview=full&geometries=geojson&steps=false`;
+    const data = await fetchAllowlistedJson<{
+      code?: string;
+      routes?: Array<{
+        geometry?: { coordinates?: unknown[] };
+      }>;
+    }>(url, { timeoutMs: 7500 });
+
+    if (data.code !== 'Ok') return null;
+    const coords = data.routes?.[0]?.geometry?.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) return null;
+
+    const out: SnapPointOut[] = [];
+    for (const c of coords) {
+      if (!Array.isArray(c) || c.length < 2) continue;
+      const lng = Number(c[0]);
+      const lat = Number(c[1]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      out.push({
+        lat: Number(lat.toFixed(6)),
+        lng: Number(lng.toFixed(6)),
+      });
+    }
+    if (out.length < 2) return null;
+    return {
+      points: downsampleSnapPoints(out),
+      provider: providerLabel,
+      hasElevation: false,
+    };
+  }
+
+  app.post('/api/routes/snap', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkSnapRateLimit(clientIp)) {
+      res.status(429).json({ error: 'Too many path snapping requests. Please wait a moment.' });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown> | null;
+    if (!body || typeof body !== 'object') {
+      res.status(400).json({ error: 'Invalid request body.' });
+      return;
+    }
+
+    const rawProfile = typeof body.profile === 'string' ? body.profile : 'trail';
+    if (rawProfile !== 'trail' && rawProfile !== 'cycle' && rawProfile !== 'road') {
+      res.status(400).json({ error: 'Profile must be trail, cycle, or road.' });
+      return;
+    }
+
+    const rawPoints = body.points;
+    if (!Array.isArray(rawPoints) || rawPoints.length < 2 || rawPoints.length > 25) {
+      res.status(400).json({ error: 'Between 2 and 25 waypoint coordinates are required.' });
+      return;
+    }
+
+    const points: Array<{ lat: number; lng: number }> = [];
+    for (const item of rawPoints) {
+      if (!item || typeof item !== 'object') {
+        res.status(400).json({ error: 'Each waypoint must include valid lat and lng.' });
+        return;
+      }
+      const p = item as Record<string, unknown>;
+      const lat = Number(p.lat);
+      const lng = Number(p.lng);
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        res.status(400).json({ error: 'Waypoint coordinates are out of range.' });
+        return;
+      }
+      points.push({ lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) });
+    }
+
+    let spanKm = 0;
+    for (let i = 1; i < points.length; i++) {
+      spanKm += haversineKm(points[i - 1].lat, points[i - 1].lng, points[i].lat, points[i].lng);
+    }
+    if (spanKm > 500) {
+      res.status(400).json({ error: 'Waypoints span too far (max 500 km per snap request).' });
+      return;
+    }
+
+    let snappedResult: { points: SnapPointOut[]; provider: string; hasElevation: boolean } | null =
+      null;
+
+    if (rawProfile === 'trail') {
+      try {
+        snappedResult = await snapWithBrouter(points, 'hiking-beta');
+      } catch {
+        // Fall through to OSRM foot router
+      }
+      if (!snappedResult) {
+        try {
+          snappedResult = await snapWithOsrm(
+            'https://routing.openstreetmap.de/routed-foot/route/v1/foot/',
+            'osrm-foot',
+            points
+          );
+        } catch {
+          // Fall back to direct
+        }
+      }
+    } else if (rawProfile === 'cycle') {
+      try {
+        snappedResult = await snapWithBrouter(points, 'trekking');
+      } catch {
+        // Fall through to OSRM bike router
+      }
+      if (!snappedResult) {
+        try {
+          snappedResult = await snapWithOsrm(
+            'https://routing.openstreetmap.de/routed-bike/route/v1/bicycle/',
+            'osrm-bike',
+            points
+          );
+        } catch {
+          // Fall back to direct
+        }
+      }
+    } else {
+      try {
+        snappedResult = await snapWithOsrm(
+          'https://routing.openstreetmap.de/routed-car/route/v1/driving/',
+          'osrm-car',
+          points
+        );
+      } catch {
+        // Fall through to OSRM demo server
+      }
+      if (!snappedResult) {
+        try {
+          snappedResult = await snapWithOsrm(
+            'https://router.project-osrm.org/route/v1/driving/',
+            'osrm-driving',
+            points
+          );
+        } catch {
+          // Fall back to direct
+        }
+      }
+    }
+
+    if (snappedResult) {
+      res.json({
+        snapped: true,
+        profile: rawProfile,
+        provider: snappedResult.provider,
+        hasElevation: snappedResult.hasElevation,
+        points: snappedResult.points,
+      });
+      return;
+    }
+
+    res.json({
+      snapped: false,
+      profile: rawProfile,
+      provider: 'direct',
+      hasElevation: false,
+      points,
     });
   });
 

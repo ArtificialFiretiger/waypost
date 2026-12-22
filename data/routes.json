@@ -1,0 +1,1681 @@
+[
+  {
+    "id": "route-1797932418877-6k5u",
+    "name": "Veyrines",
+    "region": "Custom route",
+    "description": "Plotted with 6 waypoints in the Waypost GPX editor.",
+    "difficulty": "Easy",
+    "uploadedBy": "Admin",
+    "uploadedAt": "2026-12-22T09:40:18.877Z",
+    "sourceFileName": "veyrines.gpx",
+    "points": [
+      {
+        "lat": 44.794094,
+        "lng": 1.10492,
+        "distKm": 0
+      },
+      {
+        "lat": 44.795282,
+        "lng": 1.104641,
+        "distKm": 0.134
+      },
+      {
+        "lat": 44.798525,
+        "lng": 1.118417,
+        "distKm": 1.279
+      },
+      {
+        "lat": 44.805255,
+        "lng": 1.121721,
+        "distKm": 2.072
+      },
+      {
+        "lat": 44.805712,
+        "lng": 1.109233,
+        "distKm": 3.058
+      },
+      {
+        "lat": 44.801053,
+        "lng": 1.106315,
+        "distKm": 3.625
+      },
+      {
+        "lat": 44.794094,
+        "lng": 1.10492,
+        "distKm": 4.407
+      }
+    ],
+    "waypoints": [
+      {
+        "lat": 44.794094,
+        "lng": 1.10492,
+        "name": "Waypoint 1"
+      },
+      {
+        "lat": 44.795282,
+        "lng": 1.104641,
+        "name": "Waypoint 2"
+      },
+      {
+        "lat": 44.798525,
+        "lng": 1.118417,
+        "name": "Waypoint 3"
+      },
+      {
+        "lat": 44.805255,
+        "lng": 1.121721,
+        "name": "Waypoint 4"
+      },
+      {
+        "lat": 44.805712,
+        "lng": 1.109233,
+        "name": "Waypoint 5"
+      },
+      {
+        "lat": 44.801053,
+        "lng": 1.106315,
+        "name": "Waypoint 6"
+      }
+    ],
+    "distanceKm": 4.41,
+    "elevationGainM": 0,
+    "elevationLossM": 0,
+    "minElevationM": null,
+    "maxElevationM": null,
+    "estimatedMinutes": 55,
+    "isLoop": true,
+    "bounds": {
+      "north": 44.805712,
+      "south": 44.794094,
+      "east": 1.121721,
+      "west": 1.104641
+    },
+    "coverImage": "/src/assets/images/hero_ridge_trail_1797848376850.jpg"
+  },
+  {
+    "id": "route-1797932319459-2ouy",
+    "name": "Valley of Castles",
+    "region": "Custom route",
+    "description": "Plotted with 10 waypoints in the Waypost GPX editor.",
+    "difficulty": "Easy",
+    "uploadedBy": "Club Member",
+    "uploadedAt": "2026-12-22T09:38:39.459Z",
+    "sourceFileName": "valley-of-castles.gpx",
+    "points": [
+      {
+        "lat": 44.813026,
+        "lng": 1.152728,
+        "distKm": 0
+      },
+      {
+        "lat": 44.813749,
+        "lng": 1.151397,
+        "distKm": 0.132
+      },
+      {
+        "lat": 44.815645,
+        "lng": 1.152792,
+        "distKm": 0.37
+      },
+      {
+        "lat": 44.815157,
+        "lng": 1.155742,
+        "distKm": 0.609
+      },
+      {
+        "lat": 44.817106,
+        "lng": 1.159766,
+        "distKm": 0.993
+      },
+      {
+        "lat": 44.822775,
+        "lng": 1.169658,
+        "distKm": 1.996
+      },
+      {
+        "lat": 44.821177,
+        "lng": 1.161826,
+        "distKm": 2.639
+      },
+      {
+        "lat": 44.817494,
+        "lng": 1.157641,
+        "distKm": 3.165
+      },
+      {
+        "lat": 44.815256,
+        "lng": 1.155303,
+        "distKm": 3.475
+      },
+      {
+        "lat": 44.814069,
+        "lng": 1.15159,
+        "distKm": 3.796
+      },
+      {
+        "lat": 44.813026,
+        "lng": 1.152728,
+        "distKm": 3.943
+      }
+    ],
+    "waypoints": [
+      {
+        "lat": 44.813026,
+        "lng": 1.152728,
+        "name": "Waypoint 1"
+      },
+      {
+        "lat": 44.813749,
+        "lng": 1.151397,
+        "name": "Waypoint 2"
+      },
+      {
+        "lat": 44.815645,
+        "lng": 1.152792,
+        "name": "Waypoint 3"
+      },
+      {
+        "lat": 44.815157,
+        "lng": 1.155742,
+        "name": "Waypoint 4"
+      },
+      {
+        "lat": 44.817106,
+        "lng": 1.159766,
+        "name": "Waypoint 5"
+      },
+      {
+        "lat": 44.822775,
+        "lng": 1.169658,
+        "name": "Waypoint 6"
+      },
+      {
+        "lat": 44.821177,
+        "lng": 1.161826,
+        "name": "Waypoint 7"
+      },
+      {
+        "lat": 44.817494,
+        "lng": 1.157641,
+        "name": "Waypoint 8"
+      },
+      {
+        "lat": 44.815256,
+        "lng": 1.155303,
+        "name": "Waypoint 9"
+      },
+      {
+        "lat": 44.814069,
+        "lng": 1.15159,
+        "name": "Waypoint 10"
+      }
+    ],
+    "distanceKm": 3.94,
+    "elevationGainM": 0,
+    "elevationLossM": 0,
+    "minElevationM": null,
+    "maxElevationM": null,
+    "estimatedMinutes": 45,
+    "isLoop": true,
+    "bounds": {
+      "north": 44.822775,
+      "south": 44.813026,
+      "east": 1.169658,
+      "west": 1.151397
+    },
+    "coverImage": "/src/assets/images/hero_ridge_trail_1797848376850.jpg"
+  },
+  {
+    "id": "route-1797932101002-wwkb",
+    "name": "Custom Waypoint Route",
+    "region": "Custom route",
+    "description": "Plotted with 6 waypoints in the Waypost GPX editor.",
+    "difficulty": "Easy",
+    "uploadedBy": "Club Member",
+    "uploadedAt": "2026-12-22T09:35:01.002Z",
+    "sourceFileName": "custom-waypoint-route.gpx",
+    "points": [
+      {
+        "lat": 44.794094,
+        "lng": 1.10492,
+        "distKm": 0
+      },
+      {
+        "lat": 44.795282,
+        "lng": 1.104641,
+        "distKm": 0.134
+      },
+      {
+        "lat": 44.798525,
+        "lng": 1.118417,
+        "distKm": 1.279
+      },
+      {
+        "lat": 44.805255,
+        "lng": 1.121721,
+        "distKm": 2.072
+      },
+      {
+        "lat": 44.805712,
+        "lng": 1.109233,
+        "distKm": 3.058
+      },
+      {
+        "lat": 44.801053,
+        "lng": 1.106315,
+        "distKm": 3.625
+      },
+      {
+        "lat": 44.794094,
+        "lng": 1.10492,
+        "distKm": 4.407
+      }
+    ],
+    "waypoints": [
+      {
+        "lat": 44.794094,
+        "lng": 1.10492,
+        "name": "Waypoint 1"
+      },
+      {
+        "lat": 44.795282,
+        "lng": 1.104641,
+        "name": "Waypoint 2"
+      },
+      {
+        "lat": 44.798525,
+        "lng": 1.118417,
+        "name": "Waypoint 3"
+      },
+      {
+        "lat": 44.805255,
+        "lng": 1.121721,
+        "name": "Waypoint 4"
+      },
+      {
+        "lat": 44.805712,
+        "lng": 1.109233,
+        "name": "Waypoint 5"
+      },
+      {
+        "lat": 44.801053,
+        "lng": 1.106315,
+        "name": "Waypoint 6"
+      }
+    ],
+    "distanceKm": 4.41,
+    "elevationGainM": 0,
+    "elevationLossM": 0,
+    "minElevationM": null,
+    "maxElevationM": null,
+    "estimatedMinutes": 55,
+    "isLoop": true,
+    "bounds": {
+      "north": 44.805712,
+      "south": 44.794094,
+      "east": 1.121721,
+      "west": 1.104641
+    },
+    "coverImage": "/src/assets/images/hero_ridge_trail_1797848376850.jpg"
+  },
+  {
+    "id": "route-ridge-loop",
+    "name": "Grisedale Crest Circular",
+    "region": "Lake District (Sample)",
+    "description": "Steady climb along the drystone ridge track with sweeping valley views, descending past the tarn footpath back to the village lane.",
+    "difficulty": "Strenuous",
+    "uploadedBy": "Martin Hale",
+    "uploadedAt": "2026-12-10T09:15:00.000Z",
+    "sourceFileName": "grisedale-crest-sample.gpx",
+    "points": [
+      {
+        "lat": 54.516,
+        "lng": -2.922977,
+        "ele": 204.4,
+        "distKm": 0
+      },
+      {
+        "lat": 54.519213,
+        "lng": -2.922224,
+        "ele": 232.6,
+        "distKm": 0.361
+      },
+      {
+        "lat": 54.52246,
+        "lng": -2.922546,
+        "ele": 249.9,
+        "distKm": 0.722
+      },
+      {
+        "lat": 54.525584,
+        "lng": -2.923917,
+        "ele": 257.2,
+        "distKm": 1.081
+      },
+      {
+        "lat": 54.528447,
+        "lng": -2.92623,
+        "ele": 259.6,
+        "distKm": 1.432
+      },
+      {
+        "lat": 54.530948,
+        "lng": -2.929315,
+        "ele": 262.7,
+        "distKm": 1.774
+      },
+      {
+        "lat": 54.53303,
+        "lng": -2.932968,
+        "ele": 269.7,
+        "distKm": 2.105
+      },
+      {
+        "lat": 54.534679,
+        "lng": -2.936981,
+        "ele": 280.4,
+        "distKm": 2.422
+      },
+      {
+        "lat": 54.535924,
+        "lng": -2.941167,
+        "ele": 292.4,
+        "distKm": 2.725
+      },
+      {
+        "lat": 54.536817,
+        "lng": -2.94538,
+        "ele": 303.3,
+        "distKm": 3.015
+      },
+      {
+        "lat": 54.537423,
+        "lng": -2.949525,
+        "ele": 313.1,
+        "distKm": 3.291
+      },
+      {
+        "lat": 54.537802,
+        "lng": -2.953557,
+        "ele": 325.1,
+        "distKm": 3.554
+      },
+      {
+        "lat": 54.538001,
+        "lng": -2.957468,
+        "ele": 344.9,
+        "distKm": 3.807
+      },
+      {
+        "lat": 54.538043,
+        "lng": -2.961275,
+        "ele": 378.2,
+        "distKm": 4.053
+      },
+      {
+        "lat": 54.537929,
+        "lng": -2.965,
+        "ele": 427,
+        "distKm": 4.294
+      },
+      {
+        "lat": 54.537642,
+        "lng": -2.968658,
+        "ele": 488.1,
+        "distKm": 4.532
+      },
+      {
+        "lat": 54.537157,
+        "lng": -2.972243,
+        "ele": 552.6,
+        "distKm": 4.769
+      },
+      {
+        "lat": 54.536447,
+        "lng": -2.975732,
+        "ele": 608.2,
+        "distKm": 5.008
+      },
+      {
+        "lat": 54.535497,
+        "lng": -2.979084,
+        "ele": 643.8,
+        "distKm": 5.248
+      },
+      {
+        "lat": 54.534304,
+        "lng": -2.982252,
+        "ele": 653.2,
+        "distKm": 5.492
+      },
+      {
+        "lat": 54.532883,
+        "lng": -2.985196,
+        "ele": 637.8,
+        "distKm": 5.739
+      },
+      {
+        "lat": 54.531262,
+        "lng": -2.987893,
+        "ele": 606.7,
+        "distKm": 5.99
+      },
+      {
+        "lat": 54.529473,
+        "lng": -2.990341,
+        "ele": 573.7,
+        "distKm": 6.244
+      },
+      {
+        "lat": 54.527545,
+        "lng": -2.992562,
+        "ele": 552.4,
+        "distKm": 6.502
+      },
+      {
+        "lat": 54.5255,
+        "lng": -2.99459,
+        "ele": 552.1,
+        "distKm": 6.764
+      },
+      {
+        "lat": 54.523339,
+        "lng": -2.996461,
+        "ele": 574.3,
+        "distKm": 7.033
+      },
+      {
+        "lat": 54.521051,
+        "lng": -2.998198,
+        "ele": 613,
+        "distKm": 7.311
+      },
+      {
+        "lat": 54.518613,
+        "lng": -2.999791,
+        "ele": 657,
+        "distKm": 7.601
+      },
+      {
+        "lat": 54.516,
+        "lng": -3.001191,
+        "ele": 694.4,
+        "distKm": 7.905
+      },
+      {
+        "lat": 54.513198,
+        "lng": -3.002306,
+        "ele": 716.5,
+        "distKm": 8.225
+      },
+      {
+        "lat": 54.510216,
+        "lng": -3.003009,
+        "ele": 720.3,
+        "distKm": 8.559
+      },
+      {
+        "lat": 54.507099,
+        "lng": -3.003155,
+        "ele": 708.1,
+        "distKm": 8.906
+      },
+      {
+        "lat": 54.503928,
+        "lng": -3.002601,
+        "ele": 685.9,
+        "distKm": 9.261
+      },
+      {
+        "lat": 54.50082,
+        "lng": -3.001238,
+        "ele": 659.7,
+        "distKm": 9.617
+      },
+      {
+        "lat": 54.497919,
+        "lng": -2.99901,
+        "ele": 633.2,
+        "distKm": 9.971
+      },
+      {
+        "lat": 54.495377,
+        "lng": -2.995935,
+        "ele": 606.7,
+        "distKm": 10.316
+      },
+      {
+        "lat": 54.493337,
+        "lng": -2.992109,
+        "ele": 578.3,
+        "distKm": 10.651
+      },
+      {
+        "lat": 54.491912,
+        "lng": -2.987704,
+        "ele": 545.9,
+        "distKm": 10.977
+      },
+      {
+        "lat": 54.491162,
+        "lng": -2.982942,
+        "ele": 510.1,
+        "distKm": 11.296
+      },
+      {
+        "lat": 54.49109,
+        "lng": -2.978074,
+        "ele": 474.5,
+        "distKm": 11.61
+      },
+      {
+        "lat": 54.491636,
+        "lng": -2.973342,
+        "ele": 445.3,
+        "distKm": 11.922
+      },
+      {
+        "lat": 54.492681,
+        "lng": -2.968941,
+        "ele": 428.6,
+        "distKm": 12.229
+      },
+      {
+        "lat": 54.494071,
+        "lng": -2.965,
+        "ele": 427,
+        "distKm": 12.527
+      },
+      {
+        "lat": 54.495634,
+        "lng": -2.961558,
+        "ele": 437.7,
+        "distKm": 12.809
+      },
+      {
+        "lat": 54.497206,
+        "lng": -2.958566,
+        "ele": 452.2,
+        "distKm": 13.069
+      },
+      {
+        "lat": 54.49866,
+        "lng": -2.955899,
+        "ele": 458.9,
+        "distKm": 13.306
+      },
+      {
+        "lat": 54.499918,
+        "lng": -2.953383,
+        "ele": 446.9,
+        "distKm": 13.52
+      },
+      {
+        "lat": 54.500967,
+        "lng": -2.950832,
+        "ele": 410.6,
+        "distKm": 13.722
+      },
+      {
+        "lat": 54.501855,
+        "lng": -2.94808,
+        "ele": 351.9,
+        "distKm": 13.925
+      },
+      {
+        "lat": 54.502682,
+        "lng": -2.945023,
+        "ele": 280.4,
+        "distKm": 14.143
+      },
+      {
+        "lat": 54.503579,
+        "lng": -2.941637,
+        "ele": 210.2,
+        "distKm": 14.383
+      },
+      {
+        "lat": 54.504686,
+        "lng": -2.937991,
+        "ele": 175,
+        "distKm": 14.649
+      },
+      {
+        "lat": 54.506125,
+        "lng": -2.934241,
+        "ele": 175,
+        "distKm": 14.939
+      },
+      {
+        "lat": 54.507978,
+        "lng": -2.93061,
+        "ele": 175,
+        "distKm": 15.251
+      },
+      {
+        "lat": 54.510272,
+        "lng": -2.927357,
+        "ele": 175,
+        "distKm": 15.581
+      },
+      {
+        "lat": 54.512976,
+        "lng": -2.924739,
+        "ele": 175,
+        "distKm": 15.926
+      },
+      {
+        "lat": 54.516,
+        "lng": -2.922977,
+        "ele": 204.4,
+        "distKm": 16.281
+      }
+    ],
+    "waypoints": [
+      {
+        "lat": 54.516,
+        "lng": -2.923,
+        "name": "Valley Footbridge",
+        "desc": "Trailhead turn-off beside the beck",
+        "ele": 180
+      },
+      {
+        "lat": 54.539,
+        "lng": -2.967,
+        "name": "North Saddle",
+        "desc": "Exposed viewpoint, ideal coffee stop",
+        "ele": 615
+      },
+      {
+        "lat": 54.496,
+        "lng": -2.989,
+        "name": "Tarn Shelter",
+        "desc": "Stone windbreak on descent",
+        "ele": 340
+      }
+    ],
+    "distanceKm": 16.28,
+    "elevationGainM": 676,
+    "elevationLossM": 676,
+    "minElevationM": 175,
+    "maxElevationM": 720,
+    "estimatedMinutes": 265,
+    "isLoop": true,
+    "bounds": {
+      "north": 54.538043,
+      "south": 54.49109,
+      "east": -2.922224,
+      "west": -3.003155
+    },
+    "coverImage": "/src/assets/images/hero_ridge_trail_1797848376850.jpg",
+    "isSample": true
+  },
+  {
+    "id": "route-coastal-headland",
+    "name": "Headland & Cove Cliff Path",
+    "region": "North Cornwall (Sample)",
+    "description": "Undulating clifftop track bordered by heather and thrift, dropping briefly into the sheltered cove before looping back across farmland.",
+    "difficulty": "Moderate",
+    "uploadedBy": "Clara Hughes",
+    "uploadedAt": "2026-12-12T17:40:00.000Z",
+    "sourceFileName": "headland-cove-sample.gpx",
+    "points": [
+      {
+        "lat": 50.642,
+        "lng": -4.744423,
+        "ele": 37.9,
+        "distKm": 0
+      },
+      {
+        "lat": 50.644808,
+        "lng": -4.743635,
+        "ele": 48.7,
+        "distKm": 0.317
+      },
+      {
+        "lat": 50.647638,
+        "lng": -4.744058,
+        "ele": 54.4,
+        "distKm": 0.633
+      },
+      {
+        "lat": 50.650273,
+        "lng": -4.745629,
+        "ele": 56.2,
+        "distKm": 0.946
+      },
+      {
+        "lat": 50.652539,
+        "lng": -4.748155,
+        "ele": 57.1,
+        "distKm": 1.255
+      },
+      {
+        "lat": 50.654335,
+        "lng": -4.75136,
+        "ele": 59.4,
+        "distKm": 1.557
+      },
+      {
+        "lat": 50.655635,
+        "lng": -4.754949,
+        "ele": 63.5,
+        "distKm": 1.848
+      },
+      {
+        "lat": 50.656483,
+        "lng": -4.758657,
+        "ele": 68.2,
+        "distKm": 2.126
+      },
+      {
+        "lat": 50.656971,
+        "lng": -4.762289,
+        "ele": 72.3,
+        "distKm": 2.388
+      },
+      {
+        "lat": 50.6572,
+        "lng": -4.765741,
+        "ele": 76.3,
+        "distKm": 2.632
+      },
+      {
+        "lat": 50.65726,
+        "lng": -4.768987,
+        "ele": 82.6,
+        "distKm": 2.861
+      },
+      {
+        "lat": 50.657204,
+        "lng": -4.772057,
+        "ele": 94.2,
+        "distKm": 3.078
+      },
+      {
+        "lat": 50.657044,
+        "lng": -4.775,
+        "ele": 112.9,
+        "distKm": 3.286
+      },
+      {
+        "lat": 50.656759,
+        "lng": -4.777857,
+        "ele": 137.1,
+        "distKm": 3.49
+      },
+      {
+        "lat": 50.656309,
+        "lng": -4.780638,
+        "ele": 161.9,
+        "distKm": 3.692
+      },
+      {
+        "lat": 50.655656,
+        "lng": -4.783318,
+        "ele": 180.9,
+        "distKm": 3.895
+      },
+      {
+        "lat": 50.65478,
+        "lng": -4.785851,
+        "ele": 189,
+        "distKm": 4.098
+      },
+      {
+        "lat": 50.653687,
+        "lng": -4.788188,
+        "ele": 185.2,
+        "distKm": 4.303
+      },
+      {
+        "lat": 50.652407,
+        "lng": -4.790304,
+        "ele": 173.4,
+        "distKm": 4.509
+      },
+      {
+        "lat": 50.650979,
+        "lng": -4.792209,
+        "ele": 160.7,
+        "distKm": 4.717
+      },
+      {
+        "lat": 50.649439,
+        "lng": -4.793947,
+        "ele": 154.2,
+        "distKm": 4.927
+      },
+      {
+        "lat": 50.647797,
+        "lng": -4.795582,
+        "ele": 157.9,
+        "distKm": 5.143
+      },
+      {
+        "lat": 50.646039,
+        "lng": -4.797167,
+        "ele": 170.7,
+        "distKm": 5.368
+      },
+      {
+        "lat": 50.644123,
+        "lng": -4.798717,
+        "ele": 187.9,
+        "distKm": 5.608
+      },
+      {
+        "lat": 50.642,
+        "lng": -4.800177,
+        "ele": 202.9,
+        "distKm": 5.865
+      },
+      {
+        "lat": 50.639635,
+        "lng": -4.801419,
+        "ele": 211,
+        "distKm": 6.143
+      },
+      {
+        "lat": 50.637034,
+        "lng": -4.802253,
+        "ele": 210.8,
+        "distKm": 6.438
+      },
+      {
+        "lat": 50.634265,
+        "lng": -4.802461,
+        "ele": 204.1,
+        "distKm": 6.746
+      },
+      {
+        "lat": 50.631461,
+        "lng": -4.801845,
+        "ele": 194.2,
+        "distKm": 7.061
+      },
+      {
+        "lat": 50.62881,
+        "lng": -4.800279,
+        "ele": 183.8,
+        "distKm": 7.376
+      },
+      {
+        "lat": 50.626529,
+        "lng": -4.797751,
+        "ele": 173.4,
+        "distKm": 7.686
+      },
+      {
+        "lat": 50.624825,
+        "lng": -4.794381,
+        "ele": 162.1,
+        "distKm": 7.99
+      },
+      {
+        "lat": 50.623849,
+        "lng": -4.790411,
+        "ele": 149,
+        "distKm": 8.29
+      },
+      {
+        "lat": 50.623666,
+        "lng": -4.786168,
+        "ele": 134.7,
+        "distKm": 8.59
+      },
+      {
+        "lat": 50.624232,
+        "lng": -4.782001,
+        "ele": 121.9,
+        "distKm": 8.891
+      },
+      {
+        "lat": 50.625403,
+        "lng": -4.778213,
+        "ele": 114,
+        "distKm": 9.188
+      },
+      {
+        "lat": 50.626956,
+        "lng": -4.775,
+        "ele": 112.9,
+        "distKm": 9.473
+      },
+      {
+        "lat": 50.628634,
+        "lng": -4.772412,
+        "ele": 117.3,
+        "distKm": 9.734
+      },
+      {
+        "lat": 50.630199,
+        "lng": -4.77035,
+        "ele": 122.6,
+        "distKm": 9.961
+      },
+      {
+        "lat": 50.631478,
+        "lng": -4.768591,
+        "ele": 122.5,
+        "distKm": 10.149
+      },
+      {
+        "lat": 50.6324,
+        "lng": -4.766849,
+        "ele": 112.3,
+        "distKm": 10.309
+      },
+      {
+        "lat": 50.633004,
+        "lng": -4.764849,
+        "ele": 91.3,
+        "distKm": 10.466
+      },
+      {
+        "lat": 50.633429,
+        "lng": -4.762396,
+        "ele": 63.5,
+        "distKm": 10.645
+      },
+      {
+        "lat": 50.633876,
+        "lng": -4.75943,
+        "ele": 36.3,
+        "distKm": 10.86
+      },
+      {
+        "lat": 50.634561,
+        "lng": -4.756053,
+        "ele": 28,
+        "distKm": 11.11
+      },
+      {
+        "lat": 50.635665,
+        "lng": -4.752509,
+        "ele": 28,
+        "distKm": 11.388
+      },
+      {
+        "lat": 50.637289,
+        "lng": -4.749144,
+        "ele": 28,
+        "distKm": 11.687
+      },
+      {
+        "lat": 50.639434,
+        "lng": -4.746337,
+        "ele": 28,
+        "distKm": 11.997
+      },
+      {
+        "lat": 50.642,
+        "lng": -4.744423,
+        "ele": 37.9,
+        "distKm": 12.312
+      }
+    ],
+    "waypoints": [
+      {
+        "lat": 50.659,
+        "lng": -4.773,
+        "name": "Lookout Cairn",
+        "desc": "Panoramic view across the bay",
+        "ele": 142
+      },
+      {
+        "lat": 50.631,
+        "lng": -4.792,
+        "name": "Cove Steps",
+        "desc": "Short steep descent to pebbles",
+        "ele": 35
+      }
+    ],
+    "distanceKm": 12.31,
+    "elevationGainM": 226,
+    "elevationLossM": 226,
+    "minElevationM": 28,
+    "maxElevationM": 211,
+    "estimatedMinutes": 170,
+    "isLoop": true,
+    "bounds": {
+      "north": 50.65726,
+      "south": 50.623666,
+      "east": -4.743635,
+      "west": -4.802461
+    },
+    "coverImage": "/src/assets/images/walk_coastal_path_1797848376740.jpg",
+    "isSample": true
+  },
+  {
+    "id": "route-pine-hollow",
+    "name": "Old Pine Track & Fern Hollow",
+    "region": "Peak District (Sample)",
+    "description": "Sheltered woodland paths beneath mature conifers with gentle gradients and firm gravel tracks suited to damp winter mornings.",
+    "difficulty": "Easy",
+    "uploadedBy": "Priya Patel",
+    "uploadedAt": "2026-12-15T11:05:00.000Z",
+    "sourceFileName": "old-pine-track-sample.gpx",
+    "points": [
+      {
+        "lat": 53.394,
+        "lng": -1.710175,
+        "ele": 215.7,
+        "distKm": 0
+      },
+      {
+        "lat": 53.39611,
+        "lng": -1.709839,
+        "ele": 222.5,
+        "distKm": 0.236
+      },
+      {
+        "lat": 53.3982,
+        "lng": -1.710442,
+        "ele": 225.6,
+        "distKm": 0.471
+      },
+      {
+        "lat": 53.400111,
+        "lng": -1.711909,
+        "ele": 226.4,
+        "distKm": 0.705
+      },
+      {
+        "lat": 53.401725,
+        "lng": -1.714061,
+        "ele": 227.4,
+        "distKm": 0.934
+      },
+      {
+        "lat": 53.402985,
+        "lng": -1.716667,
+        "ele": 229.7,
+        "distKm": 1.157
+      },
+      {
+        "lat": 53.403898,
+        "lng": -1.719503,
+        "ele": 232.8,
+        "distKm": 1.37
+      },
+      {
+        "lat": 53.404509,
+        "lng": -1.722393,
+        "ele": 235.5,
+        "distKm": 1.574
+      },
+      {
+        "lat": 53.404885,
+        "lng": -1.725236,
+        "ele": 238.2,
+        "distKm": 1.767
+      },
+      {
+        "lat": 53.405078,
+        "lng": -1.727997,
+        "ele": 242.9,
+        "distKm": 1.951
+      },
+      {
+        "lat": 53.405117,
+        "lng": -1.730681,
+        "ele": 252.2,
+        "distKm": 2.129
+      },
+      {
+        "lat": 53.405,
+        "lng": -1.733305,
+        "ele": 266.6,
+        "distKm": 2.304
+      },
+      {
+        "lat": 53.404703,
+        "lng": -1.735868,
+        "ele": 283.2,
+        "distKm": 2.477
+      },
+      {
+        "lat": 53.4042,
+        "lng": -1.738338,
+        "ele": 296.8,
+        "distKm": 2.65
+      },
+      {
+        "lat": 53.403478,
+        "lng": -1.740664,
+        "ele": 302.7,
+        "distKm": 2.823
+      },
+      {
+        "lat": 53.402546,
+        "lng": -1.742791,
+        "ele": 299.7,
+        "distKm": 2.998
+      },
+      {
+        "lat": 53.401432,
+        "lng": -1.744683,
+        "ele": 291.5,
+        "distKm": 3.175
+      },
+      {
+        "lat": 53.400174,
+        "lng": -1.746338,
+        "ele": 284.2,
+        "distKm": 3.353
+      },
+      {
+        "lat": 53.398801,
+        "lng": -1.747784,
+        "ele": 283.1,
+        "distKm": 3.533
+      },
+      {
+        "lat": 53.397323,
+        "lng": -1.749055,
+        "ele": 289.7,
+        "distKm": 3.718
+      },
+      {
+        "lat": 53.39573,
+        "lng": -1.750169,
+        "ele": 300.6,
+        "distKm": 3.909
+      },
+      {
+        "lat": 53.394,
+        "lng": -1.751089,
+        "ele": 310.7,
+        "distKm": 4.111
+      },
+      {
+        "lat": 53.392122,
+        "lng": -1.751724,
+        "ele": 315.6,
+        "distKm": 4.324
+      },
+      {
+        "lat": 53.390118,
+        "lng": -1.751928,
+        "ele": 314.4,
+        "distKm": 4.548
+      },
+      {
+        "lat": 53.388056,
+        "lng": -1.751542,
+        "ele": 309,
+        "distKm": 4.778
+      },
+      {
+        "lat": 53.386059,
+        "lng": -1.750442,
+        "ele": 302.2,
+        "distKm": 5.012
+      },
+      {
+        "lat": 53.384282,
+        "lng": -1.748583,
+        "ele": 295.4,
+        "distKm": 5.245
+      },
+      {
+        "lat": 53.382885,
+        "lng": -1.746034,
+        "ele": 288.2,
+        "distKm": 5.474
+      },
+      {
+        "lat": 53.381994,
+        "lng": -1.742975,
+        "ele": 279.7,
+        "distKm": 5.7
+      },
+      {
+        "lat": 53.381666,
+        "lng": -1.739664,
+        "ele": 270.3,
+        "distKm": 5.923
+      },
+      {
+        "lat": 53.381871,
+        "lng": -1.736383,
+        "ele": 262.4,
+        "distKm": 6.142
+      },
+      {
+        "lat": 53.382499,
+        "lng": -1.733365,
+        "ele": 258.7,
+        "distKm": 6.354
+      },
+      {
+        "lat": 53.383383,
+        "lng": -1.73074,
+        "ele": 260.1,
+        "distKm": 6.554
+      },
+      {
+        "lat": 53.384347,
+        "lng": -1.728512,
+        "ele": 263.7,
+        "distKm": 6.736
+      },
+      {
+        "lat": 53.385249,
+        "lng": -1.726562,
+        "ele": 264.7,
+        "distKm": 6.9
+      },
+      {
+        "lat": 53.386018,
+        "lng": -1.724704,
+        "ele": 258.6,
+        "distKm": 7.05
+      },
+      {
+        "lat": 53.386671,
+        "lng": -1.722746,
+        "ele": 244.3,
+        "distKm": 7.198
+      },
+      {
+        "lat": 53.3873,
+        "lng": -1.720568,
+        "ele": 225.7,
+        "distKm": 7.359
+      },
+      {
+        "lat": 53.388043,
+        "lng": -1.718165,
+        "ele": 210,
+        "distKm": 7.538
+      },
+      {
+        "lat": 53.389033,
+        "lng": -1.715668,
+        "ele": 210,
+        "distKm": 7.737
+      },
+      {
+        "lat": 53.39036,
+        "lng": -1.713314,
+        "ele": 210,
+        "distKm": 7.952
+      },
+      {
+        "lat": 53.392038,
+        "lng": -1.711394,
+        "ele": 210,
+        "distKm": 8.178
+      },
+      {
+        "lat": 53.394,
+        "lng": -1.710175,
+        "ele": 215.7,
+        "distKm": 8.411
+      }
+    ],
+    "waypoints": [
+      {
+        "lat": 53.404,
+        "lng": -1.724,
+        "name": "Timber Gate",
+        "desc": "Keep left onto the mossy bridleway",
+        "ele": 268
+      }
+    ],
+    "distanceKm": 8.41,
+    "elevationGainM": 129,
+    "elevationLossM": 129,
+    "minElevationM": 210,
+    "maxElevationM": 316,
+    "estimatedMinutes": 115,
+    "isLoop": true,
+    "bounds": {
+      "north": 53.405117,
+      "south": 53.381666,
+      "east": -1.709839,
+      "west": -1.751928
+    },
+    "coverImage": "/src/assets/images/walk_pine_forest_1797848378642.jpg",
+    "isSample": true
+  },
+  {
+    "id": "route-valley-bridge",
+    "name": "Packhorse Bridge Valley Loop",
+    "region": "Yorkshire Dales (Sample)",
+    "description": "Classic riverside meadow walk crossing an arched stone footbridge and climbing softly along drystone-walled pasture lanes.",
+    "difficulty": "Moderate",
+    "uploadedBy": "Hannah Reed",
+    "uploadedAt": "2026-12-17T14:20:00.000Z",
+    "sourceFileName": "packhorse-bridge-sample.gpx",
+    "points": [
+      {
+        "lat": 54.185,
+        "lng": -2.053539,
+        "ele": 251.4,
+        "distKm": 0
+      },
+      {
+        "lat": 54.18755,
+        "lng": -2.052942,
+        "ele": 263.8,
+        "distKm": 0.286
+      },
+      {
+        "lat": 54.190112,
+        "lng": -2.053383,
+        "ele": 270.3,
+        "distKm": 0.573
+      },
+      {
+        "lat": 54.192509,
+        "lng": -2.054808,
+        "ele": 272.4,
+        "distKm": 0.855
+      },
+      {
+        "lat": 54.1946,
+        "lng": -2.05706,
+        "ele": 273.5,
+        "distKm": 1.129
+      },
+      {
+        "lat": 54.196298,
+        "lng": -2.059915,
+        "ele": 276.1,
+        "distKm": 1.394
+      },
+      {
+        "lat": 54.197579,
+        "lng": -2.063131,
+        "ele": 280.9,
+        "distKm": 1.647
+      },
+      {
+        "lat": 54.198475,
+        "lng": -2.06649,
+        "ele": 286.3,
+        "distKm": 1.888
+      },
+      {
+        "lat": 54.199051,
+        "lng": -2.069831,
+        "ele": 291,
+        "distKm": 2.114
+      },
+      {
+        "lat": 54.199385,
+        "lng": -2.073062,
+        "ele": 295.6,
+        "distKm": 2.328
+      },
+      {
+        "lat": 54.199544,
+        "lng": -2.076154,
+        "ele": 302.8,
+        "distKm": 2.53
+      },
+      {
+        "lat": 54.199568,
+        "lng": -2.079123,
+        "ele": 316.2,
+        "distKm": 2.723
+      },
+      {
+        "lat": 54.199466,
+        "lng": -2.082,
+        "ele": 337.7,
+        "distKm": 2.91
+      },
+      {
+        "lat": 54.19922,
+        "lng": -2.084808,
+        "ele": 365.6,
+        "distKm": 3.095
+      },
+      {
+        "lat": 54.198799,
+        "lng": -2.087546,
+        "ele": 394.2,
+        "distKm": 3.279
+      },
+      {
+        "lat": 54.198174,
+        "lng": -2.090185,
+        "ele": 416.1,
+        "distKm": 3.464
+      },
+      {
+        "lat": 54.197333,
+        "lng": -2.092681,
+        "ele": 425.4,
+        "distKm": 3.651
+      },
+      {
+        "lat": 54.196282,
+        "lng": -2.094986,
+        "ele": 421,
+        "distKm": 3.842
+      },
+      {
+        "lat": 54.195048,
+        "lng": -2.097072,
+        "ele": 407.4,
+        "distKm": 4.035
+      },
+      {
+        "lat": 54.193666,
+        "lng": -2.098941,
+        "ele": 392.8,
+        "distKm": 4.23
+      },
+      {
+        "lat": 54.192168,
+        "lng": -2.100622,
+        "ele": 385.3,
+        "distKm": 4.43
+      },
+      {
+        "lat": 54.190567,
+        "lng": -2.102161,
+        "ele": 389.5,
+        "distKm": 4.634
+      },
+      {
+        "lat": 54.188858,
+        "lng": -2.103598,
+        "ele": 404.4,
+        "distKm": 4.846
+      },
+      {
+        "lat": 54.187013,
+        "lng": -2.104939,
+        "ele": 424.1,
+        "distKm": 5.069
+      },
+      {
+        "lat": 54.185,
+        "lng": -2.106141,
+        "ele": 441.4,
+        "distKm": 5.306
+      },
+      {
+        "lat": 54.182797,
+        "lng": -2.107101,
+        "ele": 450.7,
+        "distKm": 5.559
+      },
+      {
+        "lat": 54.180415,
+        "lng": -2.107666,
+        "ele": 450.4,
+        "distKm": 5.826
+      },
+      {
+        "lat": 54.177913,
+        "lng": -2.107665,
+        "ele": 442.7,
+        "distKm": 6.104
+      },
+      {
+        "lat": 54.1754,
+        "lng": -2.10694,
+        "ele": 431.4,
+        "distKm": 6.388
+      },
+      {
+        "lat": 54.173031,
+        "lng": -2.105397,
+        "ele": 419.4,
+        "distKm": 6.67
+      },
+      {
+        "lat": 54.170981,
+        "lng": -2.103029,
+        "ele": 407.4,
+        "distKm": 6.945
+      },
+      {
+        "lat": 54.169414,
+        "lng": -2.099939,
+        "ele": 394.4,
+        "distKm": 7.211
+      },
+      {
+        "lat": 54.168455,
+        "lng": -2.096329,
+        "ele": 379.3,
+        "distKm": 7.469
+      },
+      {
+        "lat": 54.168156,
+        "lng": -2.092465,
+        "ele": 362.9,
+        "distKm": 7.723
+      },
+      {
+        "lat": 54.168489,
+        "lng": -2.088636,
+        "ele": 348.2,
+        "distKm": 7.975
+      },
+      {
+        "lat": 54.169339,
+        "lng": -2.085093,
+        "ele": 339,
+        "distKm": 8.224
+      },
+      {
+        "lat": 54.170534,
+        "lng": -2.082,
+        "ele": 337.7,
+        "distKm": 8.465
+      },
+      {
+        "lat": 54.171873,
+        "lng": -2.079408,
+        "ele": 342.8,
+        "distKm": 8.69
+      },
+      {
+        "lat": 54.173168,
+        "lng": -2.077245,
+        "ele": 348.9,
+        "distKm": 8.892
+      },
+      {
+        "lat": 54.174284,
+        "lng": -2.075342,
+        "ele": 348.8,
+        "distKm": 9.067
+      },
+      {
+        "lat": 54.175161,
+        "lng": -2.073479,
+        "ele": 337.1,
+        "distKm": 9.222
+      },
+      {
+        "lat": 54.175829,
+        "lng": -2.071444,
+        "ele": 312.9,
+        "distKm": 9.374
+      },
+      {
+        "lat": 54.176392,
+        "lng": -2.069088,
+        "ele": 280.9,
+        "distKm": 9.54
+      },
+      {
+        "lat": 54.177005,
+        "lng": -2.066371,
+        "ele": 249.5,
+        "distKm": 9.729
+      },
+      {
+        "lat": 54.177832,
+        "lng": -2.063378,
+        "ele": 240,
+        "distKm": 9.945
+      },
+      {
+        "lat": 54.179011,
+        "lng": -2.060312,
+        "ele": 240,
+        "distKm": 10.184
+      },
+      {
+        "lat": 54.180615,
+        "lng": -2.057452,
+        "ele": 240,
+        "distKm": 10.441
+      },
+      {
+        "lat": 54.182639,
+        "lng": -2.055104,
+        "ele": 240,
+        "distKm": 10.713
+      },
+      {
+        "lat": 54.185,
+        "lng": -2.053539,
+        "ele": 251.4,
+        "distKm": 10.995
+      }
+    ],
+    "waypoints": [
+      {
+        "lat": 54.186,
+        "lng": -2.054,
+        "name": "Stone Footbridge",
+        "desc": "Meet near the western arch",
+        "ele": 245
+      },
+      {
+        "lat": 54.202,
+        "lng": -2.085,
+        "name": "Moorland Stile",
+        "desc": "Clear view down the dale",
+        "ele": 398
+      }
+    ],
+    "distanceKm": 10.99,
+    "elevationGainM": 261,
+    "elevationLossM": 261,
+    "minElevationM": 240,
+    "maxElevationM": 451,
+    "estimatedMinutes": 160,
+    "isLoop": true,
+    "bounds": {
+      "north": 54.199568,
+      "south": 54.168156,
+      "east": -2.052942,
+      "west": -2.107666
+    },
+    "coverImage": "/src/assets/images/walk_valley_loop_1797848377192.jpg",
+    "isSample": true
+  }
+]

@@ -208,3 +208,19 @@ export interface PlaceSuggestion {
   coordinates: LatLngPoint;
 }
 
+export type RouteSnapProfile = 'straight' | 'trail' | 'cycle' | 'road';
+
+export interface RouteSnapPoint {
+  lat: number;
+  lng: number;
+  ele?: number;
+}
+
+export interface RouteSnapResponse {
+  snapped: boolean;
+  profile: Exclude<RouteSnapProfile, 'straight'>;
+  provider: string;
+  hasElevation: boolean;
+  points: RouteSnapPoint[];
+}
+

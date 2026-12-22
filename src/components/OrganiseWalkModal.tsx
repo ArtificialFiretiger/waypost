@@ -153,7 +153,21 @@ export function OrganiseWalkModal({
     const matchedRoute = preselectedRouteId ? routes.find((r) => r.id === preselectedRouteId) : null;
     if (matchedRoute) {
       setRouteId(matchedRoute.id);
-      setLocationName(matchedRoute.name);
+      setTitle(matchedRoute.name);
+      setLocationName(
+        matchedRoute.region && matchedRoute.region !== 'Custom route'
+          ? matchedRoute.region
+          : matchedRoute.name
+      );
+      if (
+        matchedRoute.waypoints[0]?.name &&
+        !/^Waypoint\s+\d+$/i.test(matchedRoute.waypoints[0].name)
+      ) {
+        setMeetingPoint(matchedRoute.waypoints[0].name);
+      }
+      if (matchedRoute.description) {
+        setDescription(matchedRoute.description);
+      }
       setCoordinates({ lat: matchedRoute.points[0].lat, lng: matchedRoute.points[0].lng });
       setDifficulty(matchedRoute.difficulty);
       setDistanceKm(String(matchedRoute.distanceKm));

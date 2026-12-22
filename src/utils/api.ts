@@ -6,6 +6,8 @@ import type {
   Member,
   MemberPublic,
   PlaceSuggestion,
+  RouteSnapProfile,
+  RouteSnapResponse,
   StatusUpdateResponse,
   Walk,
   WalkStatus,
@@ -265,6 +267,19 @@ export const api = {
     requestJson<GpxRoute>('/api/routes', {
       method: 'POST',
       body: JSON.stringify(route),
+    }),
+
+  snapRoutePoints: (
+    payload: {
+      profile: Exclude<RouteSnapProfile, 'straight'>;
+      points: Array<{ lat: number; lng: number }>;
+    },
+    signal?: AbortSignal
+  ) =>
+    requestJson<RouteSnapResponse>('/api/routes/snap', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
     }),
 
   deleteRoute: (routeId: string) =>
