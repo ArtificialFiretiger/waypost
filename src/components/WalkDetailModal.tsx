@@ -5,6 +5,7 @@ import {
   Check,
   Clock,
   Download,
+  ExternalLink,
   History,
   LogIn,
   Mail,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { GpxRoute, Walk, WalkComment, WalkHistoryEntry, WalkStatus } from '../types';
 import {
+  buildGoogleMapsUrl,
   formatCoordinates,
   formatDistance,
   formatDuration,
@@ -428,12 +430,23 @@ export function WalkDetailModal({
                 </div>
                 <div className="flex items-start gap-2.5">
                   <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#526058]" />
-                  <div>
+                  <div className="min-w-0">
                     <p className="font-medium text-[#17201B]">{walk.locationName}</p>
                     {walk.meetingPoint && <p className="text-xs text-[#526058]">{walk.meetingPoint}</p>}
                     <p className="mt-0.5 font-mono text-[11px] tabular-nums text-[#7A877F]">
                       {formatCoordinates(walk.coordinates.lat, walk.coordinates.lng)}
                     </p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                      <a
+                        href={buildGoogleMapsUrl(walk.coordinates.lat, walk.coordinates.lng)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-medium text-[#1F5A3F] hover:underline"
+                      >
+                        <span>Google Maps</span>
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                      </a>
+                    </div>
                   </div>
                 </div>
                 {route && (
