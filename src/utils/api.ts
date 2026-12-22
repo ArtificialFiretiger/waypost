@@ -3,6 +3,9 @@ import type {
   GpxImportRef,
   GpxRoute,
   GpxSearchResponse,
+  MailSettingsUpdate,
+  MailSettingsView,
+  MailTestResult,
   Member,
   MemberPublic,
   PlaceSuggestion,
@@ -368,4 +371,27 @@ export const api = {
 
   adminResetSamples: (token: string) =>
     requestJson<BootstrapResponse>('/api/admin/reset-samples', { method: 'POST' }, token),
+
+  adminGetMailSettings: (token: string) =>
+    requestJson<MailSettingsView>('/api/admin/mail', {}, token),
+
+  adminSaveMailSettings: (token: string, input: MailSettingsUpdate) =>
+    requestJson<MailSettingsView>(
+      '/api/admin/mail',
+      {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      },
+      token
+    ),
+
+  adminTestMail: (token: string, toEmail: string) =>
+    requestJson<MailTestResult>(
+      '/api/admin/mail/test',
+      {
+        method: 'POST',
+        body: JSON.stringify({ toEmail }),
+      },
+      token
+    ),
 };

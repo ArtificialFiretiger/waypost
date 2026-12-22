@@ -4,15 +4,26 @@ import {
   Download,
   Lock,
   LogOut,
+  Mail,
   Pencil,
   RotateCcw,
+  Send,
   ShieldCheck,
   Trash2,
   Upload,
   UserPlus,
   X,
 } from 'lucide-react';
-import type { ClubBackupData, GpxRoute, Member, MemberPublic, Walk } from '../types';
+import type {
+  ClubBackupData,
+  GpxRoute,
+  MailSettingsView,
+  MailTestResult,
+  Member,
+  MemberPublic,
+  SmtpSecurityMode,
+  Walk,
+} from '../types';
 import { api, type AdminStatusResponse } from '../utils/api';
 import { exportClubJson } from '../utils/storage';
 
@@ -67,6 +78,26 @@ export function AdminView({
   const [adminMessage, setAdminMessage] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  // Email delivery / SMTP settings
+  const [mailEnvOverride, setMailEnvOverride] = useState(false);
+  const [smtpEnabled, setSmtpEnabled] = useState(false);
+  const [smtpHost, setSmtpHost] = useState('');
+  const [smtpPort, setSmtpPort] = useState<number>(465);
+  const [smtpSecure, setSmtpSecure] = useState<SmtpSecurityMode>('tls');
+  const [smtpUser, setSmtpUser] = useState('');
+  const [smtpPassword, setSmtpPassword] = useState('');
+  const [smtpHasPassword, setSmtpHasPassword] = useState(false);
+  const [mailFromAddress, setMailFromAddress] = useState('');
+  const [mailFromName, setMailFromName] = useState('Waypost Walking Group');
+  const [mailReplyTo, setMailReplyTo] = useState('');
+  const [savingMail, setSavingMail] = useState(false);
+  const [mailSaveMessage, setMailSaveMessage] = useState<string | null>(null);
+  const [mailSaveError, setMailSaveError] = useState<string | null>(null);
+  const [testEmailTo, setTestEmailTo] = useState('');
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [testEmailResult, setTestEmailResult] = useState<MailTestResult | null>(null);
+  const [testEmailError, setTestEmailError] = useState<string | null>(null);
+
   const refreshStatus = useCallback(async () => {
     setLoadingStatus(true);
     setAuthError(null);
@@ -103,6 +134,32 @@ export function AdminView({
     [onAdminTokenChange, onMembersChanged]
   );
 
+  const applyMailView = useCallback((view: MailSettingsView) => {
+    setMailEnvOverride(view.envOverride);
+    setSmtpEnabled(view.smtp.enabled);
+    setSmtpHost(view.smtp.host);
+    setSmtpPort(view.smtp.port);
+    setSmtpSecure(view.smtp.secure);
+    setSmtpUser(view.smtp.user);
+    setSmtpHasPassword(view.smtp.hasPassword);
+    setMailFromAddress(view.smtp.fromAddress);
+    setMailFromName(view.smtp.fromName);
+    setMailReplyTo(view.smtp.replyTo);
+    setSmtpPassword('');
+  }, []);
+
+  const loadMailSettings = useCallback(
+    async (token: string) => {
+      try {
+        const view = await api.adminGetMailSettings(token);
+        applyMailView(view);
+      } catch {
+        // Non-blocking if mail config endpoint is unavailable
+      }
+    },
+    [applyMailView]
+  );
+
   useEffect(() => {
     void refreshStatus();
   }, [refreshStatus]);
@@ -110,8 +167,9 @@ export function AdminView({
   useEffect(() => {
     if (adminToken && status?.authenticated) {
       void loadMembers(adminToken);
+      void loadMailSettings(adminToken);
     }
-  }, [adminToken, status?.authenticated, loadMembers]);
+  }, [adminToken, status?.authenticated, loadMembers, loadMailSettings]);
 
   const handleSetup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -167,6 +225,79 @@ export function AdminView({
     setMembers([]);
     onAdminTokenChange(null);
     setStatus((prev) => (prev ? { ...prev, authenticated: false } : null));
+  };
+
+  const handleSaveMailSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken) return;
+    setMailSaveMessage(null);
+    setMailSaveError(null);
+    setSavingMail(true);
+    try {
+      const updated = await api.adminSaveMailSettings(adminToken, {
+        enabled: smtpEnabled,
+        host: smtpHost.trim(),
+        port: smtpPort,
+        secure: smtpSecure,
+        user: smtpUser.trim(),
+        ...(smtpPassword ? { password: smtpPassword } : {}),
+        fromAddress: mailFromAddress.trim(),
+        fromName: mailFromName.trim(),
+        replyTo: mailReplyTo.trim(),
+      });
+      applyMailView(updated);
+      setMailSaveMessage(
+        updated.mode === 'smtp'
+          ? 'Saved authenticated SMTP settings.'
+          : 'Saved PHP mail() sender settings.'
+      );
+    } catch (err) {
+      setMailSaveError(err instanceof Error ? err.message : 'Could not save email settings.');
+    } finally {
+      setSavingMail(false);
+    }
+  };
+
+  const handleClearSmtpPassword = async () => {
+    if (!adminToken) return;
+    setMailSaveMessage(null);
+    setMailSaveError(null);
+    setSavingMail(true);
+    try {
+      const updated = await api.adminSaveMailSettings(adminToken, {
+        enabled: smtpEnabled,
+        host: smtpHost.trim(),
+        port: smtpPort,
+        secure: smtpSecure,
+        user: smtpUser.trim(),
+        clearPassword: true,
+        fromAddress: mailFromAddress.trim(),
+        fromName: mailFromName.trim(),
+        replyTo: mailReplyTo.trim(),
+      });
+      applyMailView(updated);
+      setMailSaveMessage('Cleared saved SMTP password.');
+    } catch (err) {
+      setMailSaveError(err instanceof Error ? err.message : 'Could not clear SMTP password.');
+    } finally {
+      setSavingMail(false);
+    }
+  };
+
+  const handleSendTestEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken) return;
+    setTestEmailError(null);
+    setTestEmailResult(null);
+    setSendingTestEmail(true);
+    try {
+      const res = await api.adminTestMail(adminToken, testEmailTo.trim());
+      setTestEmailResult(res);
+    } catch (err) {
+      setTestEmailError(err instanceof Error ? err.message : 'Could not run email test.');
+    } finally {
+      setSendingTestEmail(false);
+    }
   };
 
   const handleAddMember = async (e: React.FormEvent) => {
@@ -710,6 +841,275 @@ export function AdminView({
             </table>
           </div>
         )}
+      </section>
+
+      {/* Email Delivery Settings */}
+      <section className="rounded-xl border border-[#DCE1DA] bg-white p-6">
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-semibold text-[#17201B]">
+              <Mail className="h-4 w-4 text-[#1F5A3F]" />
+              <span>Email delivery (walk updates &amp; cancellations)</span>
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-[#526058]">
+              Shared PHP hosts often drop unauthenticated <span className="font-mono text-[11px]">mail()</span> messages
+              or reject a missing <span className="font-mono text-[11px]">From</span> mailbox. Use authenticated SMTP
+              (recommended for Gmail/Outlook) or set a valid mailbox on your domain for PHP <span className="font-mono text-[11px]">mail()</span>.
+            </p>
+          </div>
+          <span className="rounded-md bg-[#EEF5F0] px-2.5 py-1 text-xs font-medium text-[#1F5A3F]">
+            {smtpEnabled && smtpHost ? 'SMTP active' : 'Using PHP mail()'}
+          </span>
+        </div>
+
+        {mailEnvOverride && (
+          <p className="mb-4 rounded-lg border border-[#C6DEC9] bg-[#EEF6F0] px-3 py-2 text-xs text-[#1F5A3F]">
+            SMTP is configured via server environment variables (<span className="font-mono">SMTP_HOST</span>).
+          </p>
+        )}
+
+        <form onSubmit={(e) => void handleSaveMailSettings(e)} className="space-y-4">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              disabled={mailEnvOverride}
+              onClick={() => setSmtpEnabled(true)}
+              className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
+                smtpEnabled
+                  ? 'border-[#1F5A3F] bg-[#EEF5F0] text-[#17201B]'
+                  : 'border-[#DCE1DA] bg-white text-[#526058] hover:bg-[#F7F8F5]'
+              } disabled:opacity-60`}
+            >
+              <p className="text-xs font-semibold">Authenticated SMTP (recommended)</p>
+              <p className="mt-0.5 text-[11px] text-[#526058]">
+                Connects with your cPanel mailbox, Gmail App Password, or mail relay.
+              </p>
+            </button>
+            <button
+              type="button"
+              disabled={mailEnvOverride}
+              onClick={() => setSmtpEnabled(false)}
+              className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
+                !smtpEnabled
+                  ? 'border-[#1F5A3F] bg-[#EEF5F0] text-[#17201B]'
+                  : 'border-[#DCE1DA] bg-white text-[#526058] hover:bg-[#F7F8F5]'
+              } disabled:opacity-60`}
+            >
+              <p className="text-xs font-semibold">Server PHP mail()</p>
+              <p className="mt-0.5 text-[11px] text-[#526058]">
+                Uses local server sendmail with your domain mailbox as the envelope sender.
+              </p>
+            </button>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label htmlFor="mail-from-address" className="block text-xs font-medium text-[#3B4941]">
+                From email address
+              </label>
+              <input
+                id="mail-from-address"
+                type="email"
+                disabled={mailEnvOverride}
+                value={mailFromAddress}
+                onChange={(e) => setMailFromAddress(e.target.value)}
+                placeholder="walks@artificialfiretiger.com"
+                className="mt-1 w-full rounded-lg border border-[#D4DAD2] px-3 py-2 text-sm text-[#17201B] focus:border-[#1F5A3F] focus:outline-none focus:ring-2 focus:ring-[#1F5A3F]/15 disabled:bg-[#F4F6F3]"
+              />
+            </div>
+            <div>
+              <label htmlFor="mail-from-name" className="block text-xs font-medium text-[#3B4941]">
+                Sender display name
+              </label>
+              <input
+                id="mail-from-name"
+                type="text"
+                disabled={mailEnvOverride}
+                value={mailFromName}
+                onChange={(e) => setMailFromName(e.target.value)}
+                placeholder="Waypost Walking Group"
+                className="mt-1 w-full rounded-lg border border-[#D4DAD2] px-3 py-2 text-sm text-[#17201B] focus:border-[#1F5A3F] focus:outline-none focus:ring-2 focus:ring-[#1F5A3F]/15 disabled:bg-[#F4F6F3]"
+              />
+            </div>
+            <div>
+              <label htmlFor="mail-reply-to" className="block text-xs font-medium text-[#3B4941]">
+                Reply-To (optional)
+              </label>
+              <input
+                id="mail-reply-to"
+                type="email"
+                disabled={mailEnvOverride}
+                value={mailReplyTo}
+                onChange={(e) => setMailReplyTo(e.target.value)}
+                placeholder="organiser@example.com"
+                className="mt-1 w-full rounded-lg border border-[#D4DAD2] px-3 py-2 text-sm text-[#17201B] focus:border-[#1F5A3F] focus:outline-none focus:ring-2 focus:ring-[#1F5A3F]/15 disabled:bg-[#F4F6F3]"
+              />
+            </div>
+          </div>
+
+          {smtpEnabled && (
+            <div className="grid gap-3 rounded-lg border border-[#E3E7E0] bg-[#F8FAF7] p-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="smtp-host" className="block text-xs font-medium text-[#3B4941]">
+                  SMTP server hostname
+                </label>
+                <input
+                  id="smtp-host"
+                  type="text"
+                  disabled={mailEnvOverride}
+                  value={smtpHost}
+                  onChange={(e) => setSmtpHost(e.target.value)}
+                  placeholder="mail.artificialfiretiger.com or smtp.gmail.com"
+                  className="mt-1 w-full rounded-lg border border-[#D4DAD2] bg-white px-3 py-2 text-sm text-[#17201B] focus:border-[#1F5A3F] focus:outline-none focus:ring-2 focus:ring-[#1F5A3F]/15 disabled:bg-[#F4F6F3]"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label htmlFor="smtp-port" className="block text-xs font-medium text-[#3B4941]">
+                    Port
+                  </label>
+                  <select
+                    id="smtp-port"
+                    disabled={mailEnvOverride}
+                    value={smtpPort}
+                    onChange={(e) => {
+                      const nextPort = Number(e.target.value);
+                      setSmtpPort(nextPort);
+                      if (nextPort === 465) setSmtpSecure('tls');
+                      else if (nextPort === 587 || nextPort === 2525) setSmtpSecure('starttls');
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[#D4DAD2] bg-white px-2.5 py-2 text-sm text-[#17201B] focus:border-[#1F5A3F] focus:outline-none focus:ring-2 focus:ring-[#1F5A3F]/15 disabled:bg-[#F4F6F3]"
+                  >
+                    <option value={465}>465 (SSL/TLS)</option>
+                    <option value={587}>587 (STARTTLS)</option>
+                    <option value={2525}>2525 (STARTTLS)</option>
+                    <option value={25}>25</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="smtp-secure" className="block text-xs font-medium text-[#3B4941]">
+                    Encryption
+                  </label>
+                  <select
+                    id="smtp-secure"
+                    disabled={mailEnvOverride}
+                    value={smtpSecure}
+                    onChange={(e) => setSmtpSecure(e.target.value as SmtpSecurityMode)}
+                    className="mt-1 w-full rounded-lg border border-[#D4DAD2] bg-white px-2.5 py-2 text-sm text-[#17201B] focus:border-[#1F5A3F] focus:outline-none focus:ring-2 focus:ring-[#1F5A3F]/15 disabled:bg-[#F4F6F3]"
+                  >
+                    <option value="tls">SSL / TLS</option>
+                    <option value="starttls">STARTTLS</option>
+                    <option value="none">None</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label htmlFor="smtp-user" className="block text-xs font-medium text-[#3B4941]">
+                  SMTP username
+                </label>
+                <input
+                  id="smtp-user"
+                  type="text"
+                  autoComplete="username"
+                  disabled={mailEnvOverride}
+                  value={smtpUser}
+                  onChange={(e) => setSmtpUser(e.target.value)}
+                  placeholder="your-mailbox@artificialfiretiger.com"
+                  className="mt-1 w-full rounded-lg border border-[#D4DAD2] bg-white px-3 py-2 text-sm text-[#17201B] focus:border-[#1F5A3F] focus:outline-none focus:ring-2 focus:ring-[#1F5A3F]/15 disabled:bg-[#F4F6F3]"
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="smtp-password" className="block text-xs font-medium text-[#3B4941]">
+                    SMTP password / App password
+                  </label>
+                  {smtpHasPassword && !mailEnvOverride && (
+                    <button
+                      type="button"
+                      onClick={() => void handleClearSmtpPassword()}
+                      className="text-[11px] font-medium text-[#A63A2B] hover:underline"
+                    >
+                      Clear saved
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="smtp-password"
+                  type="password"
+                  autoComplete="new-password"
+                  disabled={mailEnvOverride}
+                  value={smtpPassword}
+                  onChange={(e) => setSmtpPassword(e.target.value)}
+                  placeholder={smtpHasPassword ? 'Saved (leave blank to keep)' : 'Enter SMTP password'}
+                  className="mt-1 w-full rounded-lg border border-[#D4DAD2] bg-white px-3 py-2 text-sm text-[#17201B] focus:border-[#1F5A3F] focus:outline-none focus:ring-2 focus:ring-[#1F5A3F]/15 disabled:bg-[#F4F6F3]"
+                />
+              </div>
+            </div>
+          )}
+
+          {mailSaveError && (
+            <p className="text-sm text-[#A63A2B]">{mailSaveError}</p>
+          )}
+          {mailSaveMessage && (
+            <p className="text-sm text-[#1F5A3F]">{mailSaveMessage}</p>
+          )}
+
+          {!mailEnvOverride && (
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={savingMail}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1F5A3F] px-4 py-2 text-xs font-medium text-white hover:bg-[#174631] disabled:opacity-60"
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>{savingMail ? 'Saving…' : 'Save email settings'}</span>
+              </button>
+            </div>
+          )}
+        </form>
+
+        <form
+          onSubmit={(e) => void handleSendTestEmail(e)}
+          className="mt-5 border-t border-[#EAECE7] pt-4"
+        >
+          <p className="text-xs font-medium text-[#3B4941]">Test email delivery</p>
+          <div className="mt-1.5 flex flex-col gap-2 sm:flex-row">
+            <input
+              type="email"
+              required
+              value={testEmailTo}
+              onChange={(e) => setTestEmailTo(e.target.value)}
+              placeholder="Enter an email address to send a test message"
+              className="flex-1 rounded-lg border border-[#D4DAD2] px-3 py-2 text-sm text-[#17201B] placeholder:text-[#86938B] focus:border-[#1F5A3F] focus:outline-none focus:ring-2 focus:ring-[#1F5A3F]/15"
+            />
+            <button
+              type="submit"
+              disabled={sendingTestEmail}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#1F5A3F] bg-[#EEF5F0] px-4 py-2 text-xs font-medium text-[#1F5A3F] hover:bg-[#E1EFE6] disabled:opacity-60 whitespace-nowrap shrink-0"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>{sendingTestEmail ? 'Sending…' : 'Send test email'}</span>
+            </button>
+          </div>
+          {testEmailError && (
+            <p className="mt-2 text-sm text-[#A63A2B]">{testEmailError}</p>
+          )}
+          {testEmailResult && (
+            <div
+              role="status"
+              className={`mt-2 rounded-lg border px-3 py-2 text-xs ${
+                testEmailResult.ok
+                  ? 'border-[#C6DEC9] bg-[#EEF6F0] text-[#1F5A3F]'
+                  : 'border-[#EBC6C3] bg-[#FDF3F2] text-[#8C2F2B]'
+              }`}
+            >
+              <p className="font-medium">{testEmailResult.message}</p>
+              {testEmailResult.detail && (
+                <p className="mt-1 font-mono text-[11px]">{testEmailResult.detail}</p>
+              )}
+            </div>
+          )}
+        </form>
       </section>
 
       {/* Server JSON Backup & Restore */}

@@ -17,7 +17,7 @@ error_reporting(E_ALL);
 header('Content-Type: application/json; charset=utf-8');
 header('X-Content-Type-Options: nosniff');
 
-const ALLOWED_FILES = ['walks.json', 'routes.json', 'members.json', 'admin.json', 'sessions.json'];
+const ALLOWED_FILES = ['walks.json', 'routes.json', 'members.json', 'admin.json', 'sessions.json', 'mail.json'];
 const SEED_FILES = ['walks.json', 'routes.json', 'members.json'];
 const DIFFICULTIES = ['Easy', 'Moderate', 'Strenuous'];
 const SESSION_TTL_SECONDS = 43200; // 12 hours
@@ -411,6 +411,456 @@ function buildWalkHistoryEntry(
     return $entry;
 }
 
+function resolveDefaultMailDomain(): string
+{
+    $rawHost = strtolower(stripHeaderBreaks((string) ($_SERVER['HTTP_HOST'] ?? 'artificialfiretiger.com')));
+    $hostOnly = (string) preg_replace('/:\d+$/', '', $rawHost);
+    $hostNoWww = (string) preg_replace('/^www\./', '', $hostOnly);
+    if (preg_match('/^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/', $hostNoWww)) {
+        return $hostNoWww;
+    }
+    return 'artificialfiretiger.com';
+}
+
+function sanitizeSmtpHost(mixed $raw): string
+{
+    if (!is_string($raw)) {
+        return '';
+    }
+    $host = strtolower(stripHeaderBreaks($raw));
+    $host = (string) preg_replace('#^https?://#', '', $host);
+    $host = explode('/', $host)[0] ?? '';
+    $host = (string) preg_replace('/:\d+$/', '', trim($host));
+    if ($host === '' || filter_var($host, FILTER_VALIDATE_IP) !== false) {
+        return '';
+    }
+    if (!preg_match('/^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/', $host)) {
+        return '';
+    }
+    if ($host === 'localhost' || str_ends_with($host, '.localhost') || str_ends_with($host, '.local') || str_ends_with($host, '.internal')) {
+        return '';
+    }
+    return $host;
+}
+
+function sanitizeMailAddress(mixed $raw): string
+{
+    if (!is_string($raw)) {
+        return '';
+    }
+    $addr = strtolower(stripHeaderBreaks($raw));
+    return filter_var($addr, FILTER_VALIDATE_EMAIL) !== false ? $addr : '';
+}
+
+function getStoredMailConfig(string $baseDir): array
+{
+    $defaultDomain = resolveDefaultMailDomain();
+    $defaultFrom = 'noreply@' . $defaultDomain;
+    $saved = readJson($baseDir, 'mail.json', []);
+    if (!is_array($saved)) {
+        $saved = [];
+    }
+    $port = (int) ($saved['port'] ?? 465);
+    if (!in_array($port, [25, 465, 587, 2525], true)) {
+        $port = 465;
+    }
+    $secure = (string) ($saved['secure'] ?? ($port === 465 ? 'tls' : 'starttls'));
+    if (!in_array($secure, ['tls', 'starttls', 'none'], true)) {
+        $secure = $port === 465 ? 'tls' : 'starttls';
+    }
+    $user = stripHeaderBreaks((string) ($saved['user'] ?? ''));
+    return [
+        'enabled' => !empty($saved['enabled']),
+        'host' => sanitizeSmtpHost($saved['host'] ?? ''),
+        'port' => $port,
+        'secure' => $secure,
+        'user' => $user,
+        'password' => is_string($saved['password'] ?? null) ? $saved['password'] : '',
+        'fromAddress' => sanitizeMailAddress($saved['fromAddress'] ?? '') ?: (sanitizeMailAddress($user) ?: $defaultFrom),
+        'fromName' => stripHeaderBreaks((string) ($saved['fromName'] ?? '')) ?: 'Waypost Walking Group',
+        'replyTo' => sanitizeMailAddress($saved['replyTo'] ?? ''),
+    ];
+}
+
+function getEffectiveMailConfig(string $baseDir): array
+{
+    $defaultDomain = resolveDefaultMailDomain();
+    $defaultFrom = 'noreply@' . $defaultDomain;
+    $envHost = sanitizeSmtpHost(getenv('SMTP_HOST') ?: '');
+    if ($envHost !== '') {
+        $port = (int) (getenv('SMTP_PORT') ?: 465);
+        if (!in_array($port, [25, 465, 587, 2525], true)) {
+            $port = 465;
+        }
+        $secure = strtolower(trim((string) (getenv('SMTP_SECURE') ?: ($port === 465 ? 'tls' : 'starttls'))));
+        if (!in_array($secure, ['tls', 'starttls', 'none'], true)) {
+            $secure = $port === 465 ? 'tls' : 'starttls';
+        }
+        $user = stripHeaderBreaks((string) (getenv('SMTP_USER') ?: ''));
+        $fromEnv = sanitizeMailAddress(getenv('SMTP_FROM') ?: '');
+        $fromFallback = sanitizeMailAddress($user) ?: $defaultFrom;
+        return [
+            'mode' => 'smtp',
+            'envOverride' => true,
+            'smtp' => [
+                'enabled' => true,
+                'host' => $envHost,
+                'port' => $port,
+                'secure' => $secure,
+                'user' => $user,
+                'password' => (string) (getenv('SMTP_PASS') ?: ''),
+                'fromAddress' => $fromEnv ?: $fromFallback,
+                'fromName' => stripHeaderBreaks((string) (getenv('SMTP_FROM_NAME') ?: '')) ?: 'Waypost Walking Group',
+                'replyTo' => sanitizeMailAddress(getenv('MAIL_REPLY_TO') ?: ''),
+            ],
+        ];
+    }
+
+    $stored = getStoredMailConfig($baseDir);
+    $smtpActive = $stored['enabled'] && $stored['host'] !== '';
+    return [
+        'mode' => $smtpActive ? 'smtp' : 'php-mail',
+        'envOverride' => false,
+        'smtp' => $stored,
+    ];
+}
+
+function formatMailConfigView(array $effective): array
+{
+    $s = $effective['smtp'];
+    return [
+        'mode' => $effective['mode'],
+        'envOverride' => (bool) $effective['envOverride'],
+        'smtp' => [
+            'enabled' => (bool) $s['enabled'],
+            'host' => (string) $s['host'],
+            'port' => (int) $s['port'],
+            'secure' => (string) $s['secure'],
+            'user' => (string) $s['user'],
+            'hasPassword' => ($s['password'] ?? '') !== '',
+            'fromAddress' => (string) $s['fromAddress'],
+            'fromName' => (string) $s['fromName'],
+            'replyTo' => (string) $s['replyTo'],
+        ],
+    ];
+}
+
+function encodeMimeHeaderValue(string $value): string
+{
+    $clean = stripHeaderBreaks($value);
+    if ($clean === '') {
+        return '';
+    }
+    if (preg_match('/[^\x20-\x7E]/', $clean)) {
+        return '=?UTF-8?B?' . base64_encode($clean) . '?=';
+    }
+    return $clean;
+}
+
+function smtpReadReply($fp): array
+{
+    $lines = [];
+    $code = 0;
+    while (!feof($fp)) {
+        $line = fgets($fp, 1024);
+        if ($line === false) {
+            break;
+        }
+        $trimmed = rtrim($line, "\r\n");
+        $lines[] = $trimmed;
+        if (preg_match('/^(\d{3})([ -])(.*)$/', $trimmed, $m)) {
+            $code = (int) $m[1];
+            if ($m[2] === ' ') {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    return ['code' => $code, 'text' => implode(' | ', $lines)];
+}
+
+function smtpExpect($fp, array $expectedCodes): array
+{
+    $reply = smtpReadReply($fp);
+    if (!in_array($reply['code'], $expectedCodes, true)) {
+        return ['ok' => false, 'code' => $reply['code'], 'text' => $reply['text'] ?: 'No response from SMTP server'];
+    }
+    return ['ok' => true, 'code' => $reply['code'], 'text' => $reply['text']];
+}
+
+function smtpWriteCommand($fp, string $cmd, array $expectedCodes): array
+{
+    if (@fwrite($fp, $cmd . "\r\n") === false) {
+        return ['ok' => false, 'code' => 0, 'text' => 'Failed writing to SMTP connection'];
+    }
+    return smtpExpect($fp, $expectedCodes);
+}
+
+function sendSingleEmailViaSmtp(array $smtpCfg, string $toAddr, array $bccList, string $subject, string $bodyText): array
+{
+    $host = (string) ($smtpCfg['host'] ?? '');
+    $port = (int) ($smtpCfg['port'] ?? 465);
+    $secure = (string) ($smtpCfg['secure'] ?? 'tls');
+    $user = stripHeaderBreaks((string) ($smtpCfg['user'] ?? ''));
+    $pass = (string) ($smtpCfg['password'] ?? '');
+    $fromAddr = sanitizeMailAddress($smtpCfg['fromAddress'] ?? '') ?: ('noreply@' . resolveDefaultMailDomain());
+    $fromName = stripHeaderBreaks((string) ($smtpCfg['fromName'] ?? '')) ?: 'Waypost Walking Group';
+    $replyTo = sanitizeMailAddress($smtpCfg['replyTo'] ?? '');
+
+    if ($host === '') {
+        return ['ok' => false, 'error' => 'SMTP host is not configured.'];
+    }
+    if (!function_exists('stream_socket_client')) {
+        return ['ok' => false, 'error' => 'PHP stream_socket_client is unavailable on this host.'];
+    }
+
+    $transport = ($secure === 'tls') ? 'ssl://' : 'tcp://';
+    $ctx = stream_context_create([
+        'ssl' => [
+            'verify_peer' => true,
+            'verify_peer_name' => true,
+            'allow_self_signed' => false,
+        ],
+    ]);
+    $errno = 0;
+    $errstr = '';
+    $fp = @stream_socket_client($transport . $host . ':' . $port, $errno, $errstr, 10, STREAM_CLIENT_CONNECT, $ctx);
+    if (!$fp) {
+        return ['ok' => false, 'error' => 'Could not connect to SMTP server ' . $host . ':' . $port . ($errstr !== '' ? ' (' . $errstr . ')' : '')];
+    }
+    stream_set_timeout($fp, 12);
+
+    try {
+        $greet = smtpExpect($fp, [220]);
+        if (!$greet['ok']) {
+            return ['ok' => false, 'error' => 'SMTP greeting failed: ' . $greet['text']];
+        }
+
+        $ehloHost = resolveDefaultMailDomain();
+        $ehlo = smtpWriteCommand($fp, 'EHLO ' . $ehloHost, [250]);
+        if (!$ehlo['ok']) {
+            $helo = smtpWriteCommand($fp, 'HELO ' . $ehloHost, [250]);
+            if (!$helo['ok']) {
+                return ['ok' => false, 'error' => 'SMTP EHLO/HELO rejected: ' . $ehlo['text']];
+            }
+        }
+
+        if ($secure === 'starttls') {
+            $stls = smtpWriteCommand($fp, 'STARTTLS', [220]);
+            if (!$stls['ok']) {
+                return ['ok' => false, 'error' => 'SMTP STARTTLS failed: ' . $stls['text']];
+            }
+            $cryptoMask = STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT;
+            if (defined('STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT')) {
+                $cryptoMask |= STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT;
+            }
+            if (!@stream_socket_enable_crypto($fp, true, $cryptoMask)) {
+                return ['ok' => false, 'error' => 'TLS negotiation failed with SMTP server ' . $host . '.'];
+            }
+            $ehlo = smtpWriteCommand($fp, 'EHLO ' . $ehloHost, [250]);
+            if (!$ehlo['ok']) {
+                return ['ok' => false, 'error' => 'SMTP post-TLS EHLO failed: ' . $ehlo['text']];
+            }
+        }
+
+        if ($user !== '' || $pass !== '') {
+            $authLogin = smtpWriteCommand($fp, 'AUTH LOGIN', [334]);
+            if ($authLogin['ok']) {
+                $uResp = smtpWriteCommand($fp, base64_encode($user), [334]);
+                if (!$uResp['ok']) {
+                    return ['ok' => false, 'error' => 'SMTP username rejected: ' . $uResp['text']];
+                }
+                $pResp = smtpWriteCommand($fp, base64_encode($pass), [235]);
+                if (!$pResp['ok']) {
+                    return ['ok' => false, 'error' => 'SMTP authentication failed (check username/password or app password): ' . $pResp['text']];
+                }
+            } else {
+                $plainToken = base64_encode("\0" . $user . "\0" . $pass);
+                $plainResp = smtpWriteCommand($fp, 'AUTH PLAIN ' . $plainToken, [235]);
+                if (!$plainResp['ok']) {
+                    return ['ok' => false, 'error' => 'SMTP AUTH failed: ' . $plainResp['text']];
+                }
+            }
+        }
+
+        $envelopeFrom = $fromAddr;
+        $mailFrom = smtpWriteCommand($fp, 'MAIL FROM:<' . $envelopeFrom . '>', [250]);
+        if (!$mailFrom['ok']) {
+            return ['ok' => false, 'error' => 'SMTP MAIL FROM rejected: ' . $mailFrom['text']];
+        }
+
+        $allRcpts = array_values(array_unique(array_merge([$toAddr], $bccList)));
+        foreach ($allRcpts as $rcpt) {
+            $cleanRcpt = sanitizeMailAddress($rcpt);
+            if ($cleanRcpt === '') {
+                continue;
+            }
+            $rcptRes = smtpWriteCommand($fp, 'RCPT TO:<' . $cleanRcpt . '>', [250, 251]);
+            if (!$rcptRes['ok']) {
+                return ['ok' => false, 'error' => 'SMTP recipient rejected (' . $cleanRcpt . '): ' . $rcptRes['text']];
+            }
+        }
+
+        $dataRes = smtpWriteCommand($fp, 'DATA', [354]);
+        if (!$dataRes['ok']) {
+            return ['ok' => false, 'error' => 'SMTP DATA command rejected: ' . $dataRes['text']];
+        }
+
+        $msgDomain = explode('@', $fromAddr)[1] ?? $ehloHost;
+        $headers = [
+            'From: ' . encodeMimeHeaderValue($fromName) . ' <' . $fromAddr . '>',
+            'To: <' . $toAddr . '>',
+            'Subject: ' . encodeMimeHeaderValue($subject),
+            'Date: ' . gmdate('r'),
+            'Message-ID: <' . bin2hex(random_bytes(12)) . '@' . $msgDomain . '>',
+            'MIME-Version: 1.0',
+            'Content-Type: text/plain; charset=UTF-8',
+            'Content-Transfer-Encoding: 8bit',
+        ];
+        if ($replyTo !== '') {
+            $headers[] = 'Reply-To: <' . $replyTo . '>';
+        }
+
+        $normBody = str_replace(["\r\n", "\r"], "\n", $bodyText);
+        $crlfBody = str_replace("\n", "\r\n", $normBody);
+        $rawMsg = implode("\r\n", $headers) . "\r\n\r\n" . $crlfBody;
+        $dotStuffed = (string) preg_replace('/^\./m', '..', $rawMsg);
+        if (!str_ends_with($dotStuffed, "\r\n")) {
+            $dotStuffed .= "\r\n";
+        }
+        $dotStuffed .= ".\r\n";
+
+        if (@fwrite($fp, $dotStuffed) === false) {
+            return ['ok' => false, 'error' => 'Failed transmitting email body to SMTP server.'];
+        }
+        $sendAck = smtpExpect($fp, [250]);
+        if (!$sendAck['ok']) {
+            return ['ok' => false, 'error' => 'SMTP server rejected message: ' . $sendAck['text']];
+        }
+
+        @fwrite($fp, "QUIT\r\n");
+        return ['ok' => true];
+    } finally {
+        @fclose($fp);
+    }
+}
+
+function sendSingleEmailViaPhpMail(array $smtpCfg, string $toAddr, array $bccList, string $subject, string $bodyText): array
+{
+    $defaultDomain = resolveDefaultMailDomain();
+    $fromAddr = sanitizeMailAddress($smtpCfg['fromAddress'] ?? '') ?: ('noreply@' . $defaultDomain);
+    $fromName = stripHeaderBreaks((string) ($smtpCfg['fromName'] ?? '')) ?: 'Waypost Walking Group';
+    $replyTo = sanitizeMailAddress($smtpCfg['replyTo'] ?? '');
+    $msgDomain = explode('@', $fromAddr)[1] ?? $defaultDomain;
+
+    $eol = DIRECTORY_SEPARATOR === '/' ? "\n" : "\r\n";
+    $headers = [
+        'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=UTF-8',
+        'Content-Transfer-Encoding: 8bit',
+        'From: ' . encodeMimeHeaderValue($fromName) . ' <' . $fromAddr . '>',
+        'Reply-To: <' . ($replyTo !== '' ? $replyTo : $fromAddr) . '>',
+        'Date: ' . gmdate('r'),
+        'Message-ID: <' . bin2hex(random_bytes(12)) . '@' . $msgDomain . '>',
+        'X-Mailer: PHP/' . phpversion(),
+    ];
+    if (count($bccList) > 0) {
+        $headers[] = 'Bcc: ' . implode(', ', $bccList);
+    }
+
+    $headerStr = implode($eol, $headers);
+    $normBody = str_replace(["\r\n", "\r"], "\n", $bodyText);
+    $finalBody = DIRECTORY_SEPARATOR === '/' ? $normBody : str_replace("\n", "\r\n", $normBody);
+    $encodedSubject = encodeMimeHeaderValue($subject);
+
+    $lastErr = '';
+    $sent = false;
+    if (DIRECTORY_SEPARATOR === '/') {
+        @error_clear_last();
+        $sent = @mail($toAddr, $encodedSubject, $finalBody, $headerStr, '-f' . $fromAddr);
+        if (!$sent) {
+            $err = error_get_last();
+            $lastErr = is_array($err) ? (string) ($err['message'] ?? '') : '';
+            @error_clear_last();
+            $sent = @mail($toAddr, $encodedSubject, $finalBody, $headerStr);
+            if (!$sent) {
+                $err2 = error_get_last();
+                if (is_array($err2) && !empty($err2['message'])) {
+                    $lastErr = (string) $err2['message'];
+                }
+            }
+        }
+    } else {
+        @error_clear_last();
+        $sent = @mail($toAddr, $encodedSubject, $finalBody, $headerStr);
+        if (!$sent) {
+            $err = error_get_last();
+            $lastErr = is_array($err) ? (string) ($err['message'] ?? '') : '';
+        }
+    }
+
+    if (!$sent) {
+        return [
+            'ok' => false,
+            'error' => $lastErr !== ''
+                ? $lastErr
+                : 'PHP mail() returned false (sendmail/MTA may be disabled or rejecting the sender). Configure SMTP in Admin -> Email delivery.',
+        ];
+    }
+    return ['ok' => true];
+}
+
+function dispatchWaypostEmails(string $baseDir, array $emails, string $subject, string $bodyText): array
+{
+    $effective = getEffectiveMailConfig($baseDir);
+    $smtpCfg = $effective['smtp'];
+    $useSmtp = $effective['mode'] === 'smtp';
+    $cleanEmails = [];
+    foreach ($emails as $raw) {
+        $addr = sanitizeMailAddress($raw);
+        if ($addr !== '' && !in_array($addr, $cleanEmails, true)) {
+            $cleanEmails[] = $addr;
+        }
+    }
+    if (count($cleanEmails) === 0) {
+        return ['sentCount' => 0, 'method' => 'none', 'error' => 'No valid recipient email addresses.'];
+    }
+
+    $sentCount = 0;
+    $lastError = '';
+    if (count($cleanEmails) <= 25) {
+        foreach ($cleanEmails as $recipient) {
+            $res = $useSmtp
+                ? sendSingleEmailViaSmtp($smtpCfg, $recipient, [], $subject, $bodyText)
+                : sendSingleEmailViaPhpMail($smtpCfg, $recipient, [], $subject, $bodyText);
+            if (!empty($res['ok'])) {
+                $sentCount++;
+            } elseif ($lastError === '' && !empty($res['error'])) {
+                $lastError = (string) $res['error'];
+            }
+        }
+    } else {
+        $primary = $cleanEmails[0];
+        $rest = array_slice($cleanEmails, 1);
+        $res = $useSmtp
+            ? sendSingleEmailViaSmtp($smtpCfg, $primary, $rest, $subject, $bodyText)
+            : sendSingleEmailViaPhpMail($smtpCfg, $primary, $rest, $subject, $bodyText);
+        if (!empty($res['ok'])) {
+            $sentCount = count($cleanEmails);
+        } elseif (!empty($res['error'])) {
+            $lastError = (string) $res['error'];
+        }
+    }
+
+    return [
+        'sentCount' => $sentCount,
+        'method' => $sentCount > 0 ? ($useSmtp ? 'smtp' : 'php-mail') : 'unavailable',
+        'error' => $lastError,
+        'configuredMode' => $useSmtp ? 'smtp' : 'php-mail',
+    ];
+}
+
 function notifyInterestedByEmail(string $baseDir, array $walk, array $actor, string $note, array $changes = []): array
 {
     $members = readJson($baseDir, 'members.json', []);
@@ -418,8 +868,8 @@ function notifyInterestedByEmail(string $baseDir, array $walk, array $actor, str
     if (is_array($members)) {
         foreach ($members as $member) {
             $nameKey = strtolower(trim((string) ($member['name'] ?? '')));
-            $email = strtolower(stripHeaderBreaks((string) ($member['email'] ?? '')));
-            if ($nameKey !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $email = sanitizeMailAddress($member['email'] ?? '');
+            if ($nameKey !== '' && $email !== '') {
                 $byName[$nameKey] = $email;
             }
         }
@@ -488,37 +938,30 @@ function notifyInterestedByEmail(string $baseDir, array $walk, array $actor, str
     }
     $lines[] = '';
     $lines[] = '— Waypost Walking Group';
-    $body = implode("\r\n", $lines);
+    $bodyText = implode("\n", $lines);
 
-    $rawHost = strtolower(stripHeaderBreaks((string) ($_SERVER['HTTP_HOST'] ?? 'artificialfiretiger.com')));
-    $hostOnly = preg_replace('/:\d+$/', '', $rawHost);
-    $safeHost = preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/', (string) $hostOnly) ? $hostOnly : 'artificialfiretiger.com';
-    $fromAddr = 'noreply@' . $safeHost;
+    $dispatch = dispatchWaypostEmails($baseDir, $emails, $subject, $bodyText);
+    $sentCount = (int) ($dispatch['sentCount'] ?? 0);
+    $method = (string) ($dispatch['method'] ?? 'unavailable');
+    $errDetail = trim((string) ($dispatch['error'] ?? ''));
 
-    $headers = [
-        'MIME-Version: 1.0',
-        'Content-Type: text/plain; charset=UTF-8',
-        'From: Waypost Walking Group <' . $fromAddr . '>',
-        'Bcc: ' . implode(', ', $emails),
-    ];
-
-    $sent = @mail($fromAddr, $subject, $body, implode("\r\n", $headers));
+    $msg = $sentCount > 0
+        ? ('Email update sent to ' . $sentCount . ' of ' . count($emails) . ' interested walker' . (count($emails) === 1 ? '' : 's') . ($method === 'smtp' ? ' via SMTP.' : ' via PHP mail().'))
+        : ('Saved, but the server could not send email' . ($errDetail !== '' ? ' (' . $errDetail . ')' : '.') . ' Check Admin -> Email delivery.');
 
     $result = [
         'requested' => true,
         'recipientCount' => count($emails),
-        'sentCount' => $sent ? count($emails) : 0,
+        'sentCount' => $sentCount,
         'skippedNames' => $skipped,
-        'method' => $sent ? 'php-mail' : 'unavailable',
-        'message' => $sent
-            ? 'Email update sent to ' . count($emails) . ' interested walker' . (count($emails) === 1 ? '' : 's') . ' via BCC.'
-            : 'Saved, but the server mail() command could not send the email. Check your PHP mail configuration.',
+        'method' => $method,
+        'message' => $msg,
     ];
 
-    if (!$sent && ($actor['role'] ?? '') === 'admin') {
+    if ($sentCount === 0 && ($actor['role'] ?? '') === 'admin') {
         $result['mailtoHref'] = 'mailto:?bcc=' . rawurlencode(implode(',', $emails))
             . '&subject=' . rawurlencode($subject)
-            . '&body=' . rawurlencode(implode("\n", $lines));
+            . '&body=' . rawurlencode($bodyText);
     }
 
     return $result;
@@ -3264,6 +3707,112 @@ if ($method === 'POST' && $route === '/api/admin/logout') {
         writeJsonAtomic($dataDir, 'sessions.json', $sessions);
     }
     respond(200, ['ok' => true]);
+}
+
+if ($method === 'GET' && $route === '/api/admin/mail') {
+    requireAdmin($dataDir);
+    respond(200, formatMailConfigView(getEffectiveMailConfig($dataDir)));
+}
+
+if ($method === 'PUT' && $route === '/api/admin/mail') {
+    requireAdmin($dataDir);
+    $current = getEffectiveMailConfig($dataDir);
+    if (!empty($current['envOverride'])) {
+        respond(409, ['error' => 'Email SMTP settings are controlled by server environment variables (SMTP_HOST).']);
+    }
+
+    $body = readBody();
+    $existing = getStoredMailConfig($dataDir);
+    $enabled = !empty($body['enabled']);
+    $rawHost = trim((string) ($body['host'] ?? ''));
+    $host = $rawHost !== '' ? sanitizeSmtpHost($rawHost) : '';
+    if ($enabled && $host === '') {
+        respond(400, ['error' => 'Enter a valid SMTP server hostname (for example mail.artificialfiretiger.com or smtp.gmail.com).']);
+    }
+    if ($rawHost !== '' && $host === '') {
+        respond(400, ['error' => 'SMTP hostname must be a valid public domain name (no IP addresses or URLs).']);
+    }
+
+    $port = (int) ($body['port'] ?? $existing['port']);
+    if (!in_array($port, [25, 465, 587, 2525], true)) {
+        respond(400, ['error' => 'SMTP port must be 465 (SSL/TLS), 587 (STARTTLS), 2525, or 25.']);
+    }
+
+    $secure = cleanStr($body['secure'] ?? $existing['secure'], 16);
+    if (!in_array($secure, ['tls', 'starttls', 'none'], true)) {
+        respond(400, ['error' => 'SMTP security mode must be tls, starttls, or none.']);
+    }
+
+    $user = stripHeaderBreaks(cleanStr($body['user'] ?? '', 140));
+    $fromInput = trim((string) ($body['fromAddress'] ?? ''));
+    $fromAddress = $fromInput !== '' ? sanitizeMailAddress($fromInput) : (sanitizeMailAddress($user) ?: ('noreply@' . resolveDefaultMailDomain()));
+    if ($fromInput !== '' && $fromAddress === '') {
+        respond(400, ['error' => 'Enter a valid From email address.']);
+    }
+    $fromName = stripHeaderBreaks(cleanStr($body['fromName'] ?? '', 80)) ?: 'Waypost Walking Group';
+
+    $replyToInput = trim((string) ($body['replyTo'] ?? ''));
+    $replyTo = $replyToInput !== '' ? sanitizeMailAddress($replyToInput) : '';
+    if ($replyToInput !== '' && $replyTo === '') {
+        respond(400, ['error' => 'Enter a valid Reply-To email address or leave it blank.']);
+    }
+
+    $nextPass = $existing['password'];
+    if (!empty($body['clearPassword'])) {
+        $nextPass = '';
+    } elseif (isset($body['password']) && is_string($body['password']) && $body['password'] !== '') {
+        $nextPass = substr($body['password'], 0, 256);
+    }
+
+    $stored = [
+        'enabled' => $enabled,
+        'host' => $host,
+        'port' => $port,
+        'secure' => $secure,
+        'user' => $user,
+        'password' => $nextPass,
+        'fromAddress' => $fromAddress,
+        'fromName' => $fromName,
+        'replyTo' => $replyTo,
+    ];
+    writeJsonAtomic($dataDir, 'mail.json', $stored);
+    respond(200, formatMailConfigView(getEffectiveMailConfig($dataDir)));
+}
+
+if ($method === 'POST' && $route === '/api/admin/mail/test') {
+    requireAdmin($dataDir);
+    $body = readBody();
+    $toEmail = sanitizeMailAddress($body['toEmail'] ?? '');
+    if ($toEmail === '') {
+        respond(400, ['error' => 'Enter a valid recipient email address for the test email.']);
+    }
+
+    $effective = getEffectiveMailConfig($dataDir);
+    $hostLabel = resolveDefaultMailDomain();
+    $subject = 'Waypost test email (' . $hostLabel . ')';
+    $text = implode("\n", [
+        'Hello,',
+        '',
+        'This is a test email from your Waypost server (' . $hostLabel . ').',
+        'Delivery mode: ' . ($effective['mode'] === 'smtp' ? 'Authenticated SMTP (' . $effective['smtp']['host'] . ':' . $effective['smtp']['port'] . ')' : 'PHP mail()'),
+        'Sent at: ' . gmdate('c'),
+        '',
+        '— Waypost Walking Group',
+    ]);
+
+    $dispatch = dispatchWaypostEmails($dataDir, [$toEmail], $subject, $text);
+    $ok = ((int) ($dispatch['sentCount'] ?? 0)) > 0;
+    $methodUsed = (string) ($dispatch['method'] ?? 'unavailable');
+    $detail = trim((string) ($dispatch['error'] ?? ''));
+
+    respond(200, [
+        'ok' => $ok,
+        'method' => $methodUsed,
+        'message' => $ok
+            ? ('Test email accepted for delivery to ' . $toEmail . ' via ' . ($methodUsed === 'smtp' ? 'SMTP' : 'PHP mail()') . '. Check your inbox (and spam folder if using PHP mail()).')
+            : ('Could not send test email to ' . $toEmail . '.'),
+        ...($detail !== '' ? ['detail' => $detail] : []),
+    ]);
 }
 
 if ($method === 'GET' && $route === '/api/admin/members') {

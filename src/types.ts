@@ -133,7 +133,7 @@ export interface EmailNotificationResult {
   recipientCount: number;
   sentCount: number;
   skippedNames: string[];
-  method: 'php-mail' | 'none' | 'unavailable';
+  method: 'smtp' | 'php-mail' | 'none' | 'unavailable';
   message: string;
   mailtoHref?: string;
 }
@@ -225,3 +225,40 @@ export interface RouteSnapResponse {
   points: RouteSnapPoint[];
 }
 
+export type SmtpSecurityMode = 'tls' | 'starttls' | 'none';
+
+export interface MailSettingsView {
+  mode: 'smtp' | 'php-mail';
+  envOverride: boolean;
+  smtp: {
+    enabled: boolean;
+    host: string;
+    port: number;
+    secure: SmtpSecurityMode;
+    user: string;
+    hasPassword: boolean;
+    fromAddress: string;
+    fromName: string;
+    replyTo: string;
+  };
+}
+
+export interface MailSettingsUpdate {
+  enabled: boolean;
+  host: string;
+  port: number;
+  secure: SmtpSecurityMode;
+  user: string;
+  password?: string;
+  clearPassword?: boolean;
+  fromAddress: string;
+  fromName: string;
+  replyTo: string;
+}
+
+export interface MailTestResult {
+  ok: boolean;
+  method: 'smtp' | 'php-mail' | 'unavailable';
+  message: string;
+  detail?: string;
+}

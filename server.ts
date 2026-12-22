@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
+import tls from 'node:tls';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 
@@ -129,7 +131,7 @@ interface AdminCredential {
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.resolve(process.cwd(), 'data');
-const ALLOWED_FILES = new Set(['walks.json', 'routes.json', 'members.json', 'admin.json']);
+const ALLOWED_FILES = new Set(['walks.json', 'routes.json', 'members.json', 'admin.json', 'mail.json']);
 const DIFFICULTIES = new Set<Difficulty>(['Easy', 'Moderate', 'Strenuous']);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -752,20 +754,20 @@ function buildWalkHistoryEntry(
   };
 }
 
-function buildInterestedEmailNotification(
+async function buildInterestedEmailNotification(
   walk: Walk,
   actor: SessionInfo,
   note: string,
   changes: WalkChangeItem[] = []
-): {
+): Promise<{
   requested: true;
   recipientCount: number;
   sentCount: number;
   skippedNames: string[];
-  method: 'none' | 'unavailable';
+  method: 'smtp' | 'none' | 'unavailable';
   message: string;
   mailtoHref?: string;
-} {
+}> {
   const members = readJsonFile<Member[]>('members.json', []);
   const byName = new Map<string, string>();
   for (const m of members) {
@@ -827,6 +829,22 @@ function buildInterestedEmailNotification(
   ];
   const bodyText = lines.join('\n');
 
+  // Check if SMTP is configured in env or data/mail.json
+  const effective = getEffectiveMailConfigNode();
+  if (effective.mode === 'smtp') {
+    const dispatch = await dispatchNodeSmtpEmails(effective.smtp, emails, subject, bodyText);
+    if (dispatch.sentCount > 0) {
+      return {
+        requested: true,
+        recipientCount: emails.length,
+        sentCount: dispatch.sentCount,
+        skippedNames,
+        method: 'smtp',
+        message: `Email update sent to ${dispatch.sentCount} of ${emails.length} interested walker${emails.length === 1 ? '' : 's'} via SMTP.`,
+      };
+    }
+  }
+
   // Only include mailto draft for admins to keep member email addresses private from other members.
   const mailtoHref =
     actor.role === 'admin'
@@ -841,10 +859,297 @@ function buildInterestedEmailNotification(
     method: 'unavailable',
     message:
       actor.role === 'admin'
-        ? `Saved. Preview server cannot send SMTP email directly (${emails.length} recipient${emails.length === 1 ? '' : 's'} matched). On your PHP host, php/api.php sends BCC emails automatically — or open a draft in your email app.`
+        ? `Saved. Preview server cannot send local mail directly (${emails.length} recipient${emails.length === 1 ? '' : 's'} matched). On your PHP host, php/api.php sends emails automatically (configure SMTP in Admin -> Email delivery if needed) — or open a draft in your email app.`
         : `Saved. Preview server cannot send email directly; on your PHP host, php/api.php emails interested walkers automatically.`,
     ...(mailtoHref ? { mailtoHref } : {}),
   };
+}
+
+interface StoredMailConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  secure: 'tls' | 'starttls' | 'none';
+  user: string;
+  password: string;
+  fromAddress: string;
+  fromName: string;
+  replyTo: string;
+}
+
+const VALID_SMTP_PORTS = new Set([25, 465, 587, 2525]);
+
+function sanitizeSmtpHostNode(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let host = stripHeaderBreaks(raw).toLowerCase().trim();
+  host = host.replace(/^https?:\/\//, '').split('/')[0] ?? '';
+  host = host.replace(/:\d+$/, '').trim();
+  if (!host || net.isIP(host) !== 0) return '';
+  if (!/^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)) {
+    return '';
+  }
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return '';
+  }
+  return host;
+}
+
+function sanitizeMailAddressNode(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const addr = stripHeaderBreaks(raw).toLowerCase().trim();
+  return EMAIL_RE.test(addr) ? addr : '';
+}
+
+function getStoredMailConfigNode(): StoredMailConfig {
+  const saved = readJsonFile<Partial<StoredMailConfig>>('mail.json', {});
+  const port = VALID_SMTP_PORTS.has(Number(saved.port)) ? Number(saved.port) : 465;
+  const secure =
+    saved.secure === 'tls' || saved.secure === 'starttls' || saved.secure === 'none'
+      ? saved.secure
+      : port === 465
+        ? 'tls'
+        : 'starttls';
+  const user = stripHeaderBreaks(String(saved.user ?? ''));
+  const defaultFrom = sanitizeMailAddressNode(user) || 'noreply@artificialfiretiger.com';
+  return {
+    enabled: Boolean(saved.enabled),
+    host: sanitizeSmtpHostNode(saved.host ?? ''),
+    port,
+    secure,
+    user,
+    password: typeof saved.password === 'string' ? saved.password : '',
+    fromAddress: sanitizeMailAddressNode(saved.fromAddress ?? '') || defaultFrom,
+    fromName: stripHeaderBreaks(String(saved.fromName ?? '')) || 'Waypost Walking Group',
+    replyTo: sanitizeMailAddressNode(saved.replyTo ?? ''),
+  };
+}
+
+function getEffectiveMailConfigNode(): {
+  mode: 'smtp' | 'php-mail';
+  envOverride: boolean;
+  smtp: StoredMailConfig;
+} {
+  const envHost = sanitizeSmtpHostNode(process.env.SMTP_HOST ?? '');
+  if (envHost) {
+    const portRaw = Number(process.env.SMTP_PORT || 465);
+    const port = VALID_SMTP_PORTS.has(portRaw) ? portRaw : 465;
+    const rawSec = String(process.env.SMTP_SECURE || (port === 465 ? 'tls' : 'starttls')).toLowerCase();
+    const secure: 'tls' | 'starttls' | 'none' =
+      rawSec === 'tls' || rawSec === 'starttls' || rawSec === 'none'
+        ? rawSec
+        : port === 465
+          ? 'tls'
+          : 'starttls';
+    const user = stripHeaderBreaks(String(process.env.SMTP_USER ?? ''));
+    const fromAddr =
+      sanitizeMailAddressNode(process.env.SMTP_FROM ?? '') ||
+      sanitizeMailAddressNode(user) ||
+      'noreply@artificialfiretiger.com';
+    return {
+      mode: 'smtp',
+      envOverride: true,
+      smtp: {
+        enabled: true,
+        host: envHost,
+        port,
+        secure,
+        user,
+        password: String(process.env.SMTP_PASS ?? ''),
+        fromAddress: fromAddr,
+        fromName: stripHeaderBreaks(String(process.env.SMTP_FROM_NAME ?? '')) || 'Waypost Walking Group',
+        replyTo: sanitizeMailAddressNode(process.env.MAIL_REPLY_TO ?? ''),
+      },
+    };
+  }
+  const stored = getStoredMailConfigNode();
+  return {
+    mode: stored.enabled && stored.host ? 'smtp' : 'php-mail',
+    envOverride: false,
+    smtp: stored,
+  };
+}
+
+function formatMailConfigViewNode(effective: ReturnType<typeof getEffectiveMailConfigNode>) {
+  const { smtp, mode, envOverride } = effective;
+  return {
+    mode,
+    envOverride,
+    smtp: {
+      enabled: smtp.enabled,
+      host: smtp.host,
+      port: smtp.port,
+      secure: smtp.secure,
+      user: smtp.user,
+      hasPassword: smtp.password.length > 0,
+      fromAddress: smtp.fromAddress,
+      fromName: smtp.fromName,
+      replyTo: smtp.replyTo,
+    },
+  };
+}
+
+async function sendSingleSmtpNode(
+  smtpCfg: StoredMailConfig,
+  toAddr: string,
+  bccList: string[],
+  subject: string,
+  bodyText: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!smtpCfg.host) return { ok: false, error: 'SMTP host is not configured.' };
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (res: { ok: boolean; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+
+    const socketTimeoutMs = 7000;
+    let sock: net.Socket | tls.TLSSocket =
+      smtpCfg.secure === 'tls'
+        ? tls.connect({ host: smtpCfg.host, port: smtpCfg.port, servername: smtpCfg.host })
+        : net.connect({ host: smtpCfg.host, port: smtpCfg.port });
+
+    sock.setTimeout(socketTimeoutMs);
+    sock.on('timeout', () => {
+      sock.destroy();
+      finish({ ok: false, error: `Timed out connecting to SMTP server ${smtpCfg.host}:${smtpCfg.port}` });
+    });
+    sock.on('error', (err) => {
+      finish({ ok: false, error: err.message || 'SMTP connection error' });
+    });
+
+    let buffer = '';
+    let multiLines: string[] = [];
+    let waiter: ((reply: { code: number; text: string }) => void) | null = null;
+
+    const attachDataHandler = (s: net.Socket | tls.TLSSocket) => {
+      s.on('data', (chunk: Buffer) => {
+        buffer += chunk.toString('utf8');
+        while (true) {
+          const idx = buffer.indexOf('\n');
+          if (idx === -1) break;
+          const line = buffer.slice(0, idx).replace(/\r$/, '');
+          buffer = buffer.slice(idx + 1);
+          const m = /^(\d{3})([ -])(.*)$/.exec(line);
+          if (m) {
+            multiLines.push(line);
+            if (m[2] === ' ') {
+              const reply = { code: Number(m[1]), text: multiLines.join(' | ') };
+              multiLines = [];
+              const cb = waiter;
+              waiter = null;
+              if (cb) cb(reply);
+            }
+          }
+        }
+      });
+    };
+
+    const readReply = () =>
+      new Promise<{ code: number; text: string }>((res) => {
+        waiter = res;
+      });
+
+    const cmd = async (line: string, expected: number[]) => {
+      sock.write(`${line}\r\n`);
+      const r = await readReply();
+      if (!expected.includes(r.code)) {
+        throw new Error(r.text || `Unexpected SMTP status ${r.code}`);
+      }
+      return r;
+    };
+
+    attachDataHandler(sock);
+    sock.once(smtpCfg.secure === 'tls' ? 'secureConnect' : 'connect', () => {
+      void (async () => {
+        try {
+          const greet = await readReply();
+          if (greet.code !== 220) throw new Error(greet.text || 'SMTP greeting failed');
+          const ehloDomain = smtpCfg.fromAddress.split('@')[1] || 'artificialfiretiger.com';
+          await cmd(`EHLO ${ehloDomain}`, [250]);
+
+          if (smtpCfg.secure === 'starttls') {
+            await cmd('STARTTLS', [220]);
+            sock.removeAllListeners('data');
+            sock = tls.connect({
+              socket: sock,
+              servername: smtpCfg.host,
+            });
+            sock.setTimeout(socketTimeoutMs);
+            sock.on('timeout', () => {
+              sock.destroy();
+              finish({ ok: false, error: 'SMTP TLS timeout' });
+            });
+            sock.on('error', (err) => finish({ ok: false, error: err.message }));
+            attachDataHandler(sock);
+            await new Promise<void>((res) => sock.once('secureConnect', res));
+            await cmd(`EHLO ${ehloDomain}`, [250]);
+          }
+
+          if (smtpCfg.user || smtpCfg.password) {
+            try {
+              await cmd('AUTH LOGIN', [334]);
+              await cmd(Buffer.from(smtpCfg.user, 'utf8').toString('base64'), [334]);
+              await cmd(Buffer.from(smtpCfg.password, 'utf8').toString('base64'), [235]);
+            } catch {
+              const token = Buffer.from(`\0${smtpCfg.user}\0${smtpCfg.password}`, 'utf8').toString('base64');
+              await cmd(`AUTH PLAIN ${token}`, [235]);
+            }
+          }
+
+          await cmd(`MAIL FROM:<${smtpCfg.fromAddress}>`, [250]);
+          const rcpts = Array.from(new Set([toAddr, ...bccList].map(sanitizeMailAddressNode).filter(Boolean)));
+          for (const rcpt of rcpts) {
+            await cmd(`RCPT TO:<${rcpt}>`, [250, 251]);
+          }
+          await cmd('DATA', [354]);
+
+          const domainPart = smtpCfg.fromAddress.split('@')[1] || ehloDomain;
+          const headers = [
+            `From: ${stripHeaderBreaks(smtpCfg.fromName)} <${smtpCfg.fromAddress}>`,
+            `To: <${toAddr}>`,
+            `Subject: ${stripHeaderBreaks(subject)}`,
+            `Date: ${new Date().toUTCString()}`,
+            `Message-ID: <${crypto.randomBytes(12).toString('hex')}@${domainPart}>`,
+            `MIME-Version: 1.0`,
+            `Content-Type: text/plain; charset=UTF-8`,
+            `Content-Transfer-Encoding: 8bit`,
+            ...(smtpCfg.replyTo ? [`Reply-To: <${smtpCfg.replyTo}>`] : []),
+          ];
+          const norm = bodyText.replace(/\r\n|\r/g, '\n').replace(/\n/g, '\r\n');
+          const raw = `${headers.join('\r\n')}\r\n\r\n${norm}`.replace(/^\./gm, '..');
+          await cmd(`${raw}\r\n.`, [250]);
+          sock.write('QUIT\r\n');
+          sock.end();
+          finish({ ok: true });
+        } catch (err) {
+          sock.destroy();
+          finish({ ok: false, error: err instanceof Error ? err.message : 'SMTP delivery failed' });
+        }
+      })();
+    });
+  });
+}
+
+async function dispatchNodeSmtpEmails(
+  smtpCfg: StoredMailConfig,
+  emails: string[],
+  subject: string,
+  bodyText: string
+): Promise<{ sentCount: number; error: string }> {
+  let sentCount = 0;
+  let lastErr = '';
+  for (const recipient of emails.slice(0, 25)) {
+    const res = await sendSingleSmtpNode(smtpCfg, recipient, [], subject, bodyText);
+    if (res.ok) {
+      sentCount += 1;
+    } else if (!lastErr && res.error) {
+      lastErr = res.error;
+    }
+  }
+  return { sentCount, error: lastErr };
 }
 
 // --- Input sanitization & validators ---
@@ -1876,7 +2181,7 @@ async function startServer() {
     }
 
     const emailNotification = notifyInterested
-      ? buildInterestedEmailNotification(
+      ? await buildInterestedEmailNotification(
           outcome.walk,
           actor,
           updateNote || (outcome.changes?.some((c) => c.field === 'status') ? outcome.walk.statusNote ?? '' : ''),
@@ -1956,7 +2261,7 @@ async function startServer() {
     }
 
     const emailNotification = notifyInterested
-      ? buildInterestedEmailNotification(outcome.walk, actor, note, outcome.changes ?? [])
+      ? await buildInterestedEmailNotification(outcome.walk, actor, note, outcome.changes ?? [])
       : null;
 
     res.json({ walk: outcome.walk, emailNotification });
@@ -3686,6 +3991,120 @@ async function startServer() {
       sessions.delete(header.slice('Bearer '.length).trim());
     }
     res.json({ ok: true });
+  });
+
+  app.get('/api/admin/mail', requireAdmin, (_req, res) => {
+    res.json(formatMailConfigViewNode(getEffectiveMailConfigNode()));
+  });
+
+  app.put('/api/admin/mail', requireAdmin, async (req, res) => {
+    const current = getEffectiveMailConfigNode();
+    if (current.envOverride) {
+      res.status(409).json({
+        error: 'Email SMTP settings are controlled by server environment variables (SMTP_HOST).',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const existing = getStoredMailConfigNode();
+    const enabled = Boolean(body.enabled);
+    const rawHost = typeof body.host === 'string' ? body.host.trim() : '';
+    const host = rawHost ? sanitizeSmtpHostNode(rawHost) : '';
+    if (enabled && !host) {
+      res.status(400).json({
+        error: 'Enter a valid SMTP server hostname (for example mail.artificialfiretiger.com or smtp.gmail.com).',
+      });
+      return;
+    }
+    if (rawHost && !host) {
+      res.status(400).json({
+        error: 'SMTP hostname must be a valid public domain name (no IP addresses or URLs).',
+      });
+      return;
+    }
+    const port = Number(body.port ?? existing.port);
+    if (!VALID_SMTP_PORTS.has(port)) {
+      res.status(400).json({ error: 'SMTP port must be 465 (SSL/TLS), 587 (STARTTLS), 2525, or 25.' });
+      return;
+    }
+    const secureRaw = cleanString(body.secure ?? existing.secure, 16);
+    if (secureRaw !== 'tls' && secureRaw !== 'starttls' && secureRaw !== 'none') {
+      res.status(400).json({ error: 'SMTP security mode must be tls, starttls, or none.' });
+      return;
+    }
+    const user = stripHeaderBreaks(cleanString(body.user ?? '', 140));
+    const fromInput = typeof body.fromAddress === 'string' ? body.fromAddress.trim() : '';
+    const fromAddress = fromInput
+      ? sanitizeMailAddressNode(fromInput)
+      : sanitizeMailAddressNode(user) || 'noreply@artificialfiretiger.com';
+    if (fromInput && !fromAddress) {
+      res.status(400).json({ error: 'Enter a valid From email address.' });
+      return;
+    }
+    const fromName = stripHeaderBreaks(cleanString(body.fromName ?? '', 80)) || 'Waypost Walking Group';
+    const replyToInput = typeof body.replyTo === 'string' ? body.replyTo.trim() : '';
+    const replyTo = replyToInput ? sanitizeMailAddressNode(replyToInput) : '';
+    if (replyToInput && !replyTo) {
+      res.status(400).json({ error: 'Enter a valid Reply-To email address or leave it blank.' });
+      return;
+    }
+
+    let nextPassword = existing.password;
+    if (body.clearPassword) {
+      nextPassword = '';
+    } else if (typeof body.password === 'string' && body.password.length > 0) {
+      nextPassword = body.password.slice(0, 256);
+    }
+
+    const stored: StoredMailConfig = {
+      enabled,
+      host,
+      port,
+      secure: secureRaw,
+      user,
+      password: nextPassword,
+      fromAddress,
+      fromName,
+      replyTo,
+    };
+    await withWriteLock(() => {
+      writeJsonAtomic('mail.json', stored);
+    });
+    res.json(formatMailConfigViewNode(getEffectiveMailConfigNode()));
+  });
+
+  app.post('/api/admin/mail/test', requireAdmin, async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const toEmail = sanitizeMailAddressNode(body.toEmail ?? '');
+    if (!toEmail) {
+      res.status(400).json({ error: 'Enter a valid recipient email address for the test email.' });
+      return;
+    }
+    const effective = getEffectiveMailConfigNode();
+    if (effective.mode !== 'smtp') {
+      res.json({
+        ok: false,
+        method: 'unavailable',
+        message: 'PHP mail() is only available when deployed on your PHP server. Configure SMTP below to send from any environment, or test after deploying to your PHP host.',
+      });
+      return;
+    }
+
+    const dispatch = await dispatchNodeSmtpEmails(
+      effective.smtp,
+      [toEmail],
+      'Waypost test email',
+      `Hello,\n\nThis is a test email from Waypost via SMTP (${effective.smtp.host}:${effective.smtp.port}).\nSent at: ${new Date().toISOString()}\n\n— Waypost Walking Group`
+    );
+    const ok = dispatch.sentCount > 0;
+    res.json({
+      ok,
+      method: ok ? 'smtp' : 'unavailable',
+      message: ok
+        ? `Test email accepted for delivery to ${toEmail} via SMTP.`
+        : `Could not send test email to ${toEmail}.`,
+      ...(dispatch.error ? { detail: dispatch.error } : {}),
+    });
   });
 
   app.get('/api/admin/members', requireAdmin, (_req, res) => {
