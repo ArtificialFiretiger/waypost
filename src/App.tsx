@@ -84,6 +84,14 @@ export default function App() {
   const [preselectedRouteId, setPreselectedRouteId] = useState<string | null>(null);
   const [detailWalkId, setDetailWalkId] = useState<string | null>(null);
   const [editorRouteToLoad, setEditorRouteToLoad] = useState<{ route: GpxRoute; nonce: number } | null>(null);
+  const [editorStartSeed, setEditorStartSeed] = useState<{
+    lat: number;
+    lng: number;
+    name: string;
+    region?: string;
+    description?: string;
+    nonce: number;
+  } | null>(null);
   const pendingWalkIdRef = useRef<string | null>(
     typeof window !== 'undefined'
       ? new URLSearchParams(window.location.search).get('walk')?.trim() || null
@@ -386,9 +394,23 @@ export default function App() {
   );
 
   const handleEditRouteFromView = useCallback((route: GpxRoute) => {
+    setEditorStartSeed(null);
     setEditorRouteToLoad({ route, nonce: Date.now() });
     setActiveTab('map');
   }, []);
+
+  const handleOpenGpxEditorFromStart = useCallback(
+    (start: { lat: number; lng: number; name: string; region: string; description: string }) => {
+      setEditorRouteToLoad(null);
+      setEditorStartSeed({ ...start, nonce: Date.now() });
+      setOrganiseOpen(false);
+      setEditingWalk(null);
+      setPreselectedRouteId(null);
+      setDetailWalkId(null);
+      setActiveTab('map');
+    },
+    []
+  );
 
   const handleCreateWalkFromRoute = useCallback(
     async (route: GpxRoute) => {
@@ -991,6 +1013,7 @@ export default function App() {
           unit={unitSystem}
           canManageRoute={canManageRoute}
           initialEditRoute={editorRouteToLoad}
+          initialStartPoint={editorStartSeed}
           onOpenWalk={(walk) => setDetailWalkId(walk.id)}
           onToggleInterest={(id) => void handleToggleInterest(id)}
           onSaveRoute={handleAddRoute}
@@ -1074,6 +1097,7 @@ export default function App() {
         preselectedRouteId={preselectedRouteId}
         unit={unitSystem}
         onSaveWalk={(w, r, statusEmailOption) => void handleSaveWalk(w, r, statusEmailOption)}
+        onAddGpxWaypointsFromStart={handleOpenGpxEditorFromStart}
       />
 
       <WalkDetailModal

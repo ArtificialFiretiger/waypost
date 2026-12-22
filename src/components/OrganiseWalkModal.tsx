@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Crosshair, ExternalLink, Loader2, Search, Upload, X } from 'lucide-react';
+import { Check, Crosshair, ExternalLink, Loader2, Route, Search, Upload, X } from 'lucide-react';
 import { COVER_IMAGE_OPTIONS, COVER_IMAGES } from '../data/seed';
 import type {
   Difficulty,
@@ -31,6 +31,13 @@ interface OrganiseWalkModalProps {
     newlyUploadedRoute?: GpxRoute,
     statusEmailOption?: { notifyInterested: boolean; note: string }
   ) => void;
+  onAddGpxWaypointsFromStart?: (start: {
+    lat: number;
+    lng: number;
+    name: string;
+    region: string;
+    description: string;
+  }) => void;
 }
 
 function defaultDatePlusDays(days: number): string {
@@ -49,6 +56,7 @@ export function OrganiseWalkModal({
   preselectedRouteId,
   unit,
   onSaveWalk,
+  onAddGpxWaypointsFromStart,
 }: OrganiseWalkModalProps) {
   const gpxInputRef = useRef<HTMLInputElement>(null);
 
@@ -848,6 +856,24 @@ export function OrganiseWalkModal({
                 </select>
                 {importedNotice && (
                   <p className="mt-1.5 text-xs text-[#1F5A3F]">{importedNotice}</p>
+                )}
+                {editingWalk && onAddGpxWaypointsFromStart && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAddGpxWaypointsFromStart({
+                        lat: coordinates.lat,
+                        lng: coordinates.lng,
+                        name: title.trim() || editingWalk.title,
+                        region: locationName.trim() || editingWalk.locationName,
+                        description: description.trim(),
+                      });
+                    }}
+                    className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-[#1F5A3F] hover:underline"
+                  >
+                    <Route className="h-3.5 w-3.5 shrink-0" />
+                    <span>Add GPX waypoints using the start point</span>
+                  </button>
                 )}
               </div>
 

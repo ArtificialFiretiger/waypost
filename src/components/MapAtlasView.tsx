@@ -57,6 +57,14 @@ interface MapAtlasViewProps {
   unit: 'km' | 'mi';
   canManageRoute?: (route: GpxRoute) => boolean;
   initialEditRoute?: { route: GpxRoute; nonce: number } | null;
+  initialStartPoint?: {
+    lat: number;
+    lng: number;
+    name: string;
+    region?: string;
+    description?: string;
+    nonce: number;
+  } | null;
   onOpenWalk: (walk: Walk) => void;
   onToggleInterest: (walkId: string) => void;
   onSaveRoute?: (route: GpxRoute) => Promise<GpxRoute | null> | void;
@@ -268,6 +276,7 @@ export function MapAtlasView({
   unit,
   canManageRoute,
   initialEditRoute = null,
+  initialStartPoint = null,
   onOpenWalk,
   onToggleInterest,
   onSaveRoute,
@@ -311,6 +320,7 @@ export function MapAtlasView({
   closeLoopRef.current = closeLoop;
   const mountedRef = useRef(true);
   const lastEditNonceRef = useRef<number | null>(null);
+  const lastStartNonceRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -767,6 +777,36 @@ export function MapAtlasView({
     lastEditNonceRef.current = initialEditRoute.nonce;
     handleLoadRouteIntoEditor(initialEditRoute.route);
   }, [initialEditRoute, handleLoadRouteIntoEditor]);
+
+  useEffect(() => {
+    if (!initialStartPoint) return;
+    if (lastStartNonceRef.current === initialStartPoint.nonce) return;
+    lastStartNonceRef.current = initialStartPoint.nonce;
+
+    const startPt: DraftWaypoint = {
+      id: makeWaypointId(),
+      lat: Number(initialStartPoint.lat.toFixed(6)),
+      lng: Number(initialStartPoint.lng.toFixed(6)),
+      name: 'Start',
+    };
+    setEditingRoute(null);
+    setDraftPoints([startPt]);
+    setLegRoutes({});
+    setUndoStack([]);
+    setSelectedEditorIndex(0);
+    setDraftName(initialStartPoint.name);
+    setDraftRegion(initialStartPoint.region || '');
+    setDraftDifficulty('Auto');
+    setDraftNotes(initialStartPoint.description || '');
+    setCloseLoop(false);
+    setEditorNotice(
+      `Start point loaded from "${initialStartPoint.name}". Click the map to plot the rest of the route.`
+    );
+    setEditorError(null);
+    setHoveredIdx(null);
+    setLayerMode('editor');
+    setFocusLocation({ lat: startPt.lat, lng: startPt.lng, nonce: initialStartPoint.nonce });
+  }, [initialStartPoint]);
 
   const handleLocateMe = () => {
     if (!navigator.geolocation) {
